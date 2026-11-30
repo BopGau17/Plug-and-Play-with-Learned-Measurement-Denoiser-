@@ -1,5 +1,3 @@
-from utils.operation_nested import add_nested, sub_nested
-from utils.compute_spectral_norm import compute_spectral_norm
 from utils.metrics import PSNR_p
 
 from torch.utils._pytree import tree_map
@@ -13,6 +11,22 @@ m_loss = dinv.metric.SSIM()
 TV_prior = dinv.optim.TVPrior()
 W_prior = dinv.models.WaveletDenoiser(wv='haar')
 T_prior = dinv.optim.Tikhonov()
+
+# ---- Helper for the Wavelet regularizer ----
+def add_nested(a, b):
+    if isinstance(a, list):
+        return [add_nested(x, y) for x, y in zip(a, b)]
+    if isinstance(a, tuple):
+        return type(a)(add_nested(x, y) for x, y in zip(a, b))
+    return a + b
+
+def sub_nested(a, b):
+    if isinstance(a, list):
+        return [sub_nested(x, y) for x, y in zip(a, b)]
+    if isinstance(a, tuple):
+        return type(a)(sub_nested(x, y) for x, y in zip(a, b))
+    return a - b
+
 
 @torch.no_grad()
 def AGD(x0, nu, grad, num_iter, it_thr = 0):
