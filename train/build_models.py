@@ -1,8 +1,7 @@
 import deepinv as dinv
 import torch 
 from torch import nn
-from models.DRUNetWrapper import DRUNetWrapper
-from models.MPnP import GSPnP
+from .MGS import GSPnP
 
 
 def NoiseLevelEstimator(args, physics, dataset):
@@ -20,6 +19,29 @@ def NoiseLevelEstimator(args, physics, dataset):
 
   noise_level = res / len(dataset)
   return noise_level
+
+class DRUNetWrapper(dinv.models.DRUNet):
+    """
+     A wrapper to allows us to pass the noise_level easier. This class is meant to simplify the first training phase of the model
+    """
+    def __init__(self,init_sigma, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.init_sigma = init_sigma
+
+    def forward(self, y,physics = None, sigma = None, **kwargs):
+        if sigma is None:
+            if self.init_sigma is None:
+                raise ValueError("DRUNet works in non-blind setting")
+            else:
+                current_sigma = self.init_sigma
+        else:
+            current_sigma = sigma
+        
+        current_sigma = torch.as_tensor(current_sigma, device=y.device, dtype=y.dtype)
+        batch_size = y.shape[0]
+        sigma_tensor = current_sigma.repeat(batch_size)
+ 
+        return super().forward(y, sigma_tensor)
 
 def build_model_phase1(args, dataloader=None, physics=None) -> nn.Module:
     if args.noise_mode == "Gaussian":
