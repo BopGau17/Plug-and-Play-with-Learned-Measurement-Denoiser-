@@ -12,15 +12,102 @@ from copy import deepcopy
 import copy
 from scipy.optimize import brentq
 import h5py
+import math
 
-from .NoiseOnlyDataset import ResidualDataset
-from .denoised_data import DenoisedMeasurementDataset
 from data.load_CT_datasets import LoDoPaBDataset
 from utils.CD_operator import CDC
 from utils.GaussianBlurGenerator import GaussianBlurGenerator
 from utils.ShortNoise import ShortNoise, AmplitudePoissonNoise
 from utils.LaplaceNoise import LaplaceNoise
 from utils.Subsample_CT import Subsampling
+
+# ---- Helper class for easier data generation ----
+class CDC(nn.Module):
+    def __init__(self, img_size, device, J=4, mask_type="random", dtype=torch.complex64, seed=None):
+        super().__init__()
+        self.J = J
+        self.img_size = img_size
+        self.nfft = img_size * img_size
+        self.mask_type = mask_type.lower()
+        self.dtype = dtype
+
+        if seed is not None:
+            g = torch.Generator(device=device)
+            g.manual_seed(seed)
+        else:
+            g = None
+
+        masks = self.build_mask(device=device, generator=g)
+        self.register_buffer("masks", masks)
+        self.to(device)
+
+    def build_mask(self, device, generator):
+        shape = (self.J, self.img_size, self.img_size)
+
+        if self.mask_type == "random":
+            masks = torch.exp(
+                2j * torch.pi * torch.rand(self.J, self.img_size, self.img_size, device=device)
+            ).to(self.dtype)
+
+        elif self.mask_type == "octanary":
+            b1_real = torch.tensor([1, -1, -1j, 1j], dtype=self.dtype, device=device)
+            b1_idx = torch.multinomial(
+                torch.tensor([0.25, 0.25, 0.25, 0.25], device=device),
+                num_samples=self.J * self.img_size * self.img_size,
+                replacement=True,
+                generator=generator,
+            ).view(shape)
+            b1 = b1_real[b1_idx].to(self.dtype)
+
+            b2_real = torch.tensor([math.sqrt(2)*0.5, math.sqrt(3)], dtype = self.dtype, device=device)
+            b2_idx = torch.multinomial(
+                torch.tensor([4/5, 1/5], device=device),
+                num_samples=self.J * self.img_size * self.img_size,
+                replacement=True,
+                generator=generator).view(shape)
+            b2 = b2_real[b2_idx].to(self.dtype)
+
+            masks = (b1*b2).to(self.dtype)
+
+        elif self.mask_type == "ternary":
+            d_real = torch.tensor([-1, 1, 0], dtype=self.dtype, device=device)
+            d_idx = torch.multinomial(
+                torch.tensor([1 / 4, 1 / 4, 1 / 2], device=device),
+                num_samples=self.J * self.img_size * self.img_size,
+                replacement=True,
+                generator=generator,
+            ).view(shape)
+            masks = d_real[d_idx].to(self.dtype)
+
+        else:
+            raise ValueError(f"Unknown mask_type: {self.mask_type}")
+
+        return masks
+
+    def linear_forward(self, x):
+        masks = self.masks.to(x.device)
+
+        if x.ndim == 2:
+            x = x.unsqueeze(0)
+
+        masked = x[:, None, :, :] * masks[None, :, :, :]
+        y = torch.fft.fftshift(masked, dim=(-2, -1))
+        y = torch.fft.fft2(y, dim=(-2, -1))
+        y = torch.fft.ifftshift(y, dim=(-2, -1))
+        return y
+
+    def forward(self, x):
+        return torch.abs(self.linear_forward(x))
+
+    def adjoint(self, y):
+        if y.ndim == 3:
+            y = y.unsqueeze(0)
+
+        x = torch.fft.ifftshift(y, dim=(-2, -1))
+        x = self.nfft * torch.fft.ifft2(x, dim=(-2, -1))
+        x = torch.fft.fftshift(x, dim=(-2, -1))
+        x = (self.masks.conj()[None, :, :, :] * x).sum(dim=1)
+        return x
 
 class ApplyAToX(Dataset):
     """Returns (A(x) + bias, y, *rest); the HDF5 dataset itself gets no transform."""
@@ -43,6 +130,58 @@ class ApplyAToX(Dataset):
             Ax = Ax.squeeze(0)
         return (Ax + self.bias, y) + rest
 
+class DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset):
+    def __init__(self, dataset, denoiser, sigma, device):
+        self.dataset = dataset
+        self.denoiser = denoiser
+        self.device = device
+        self.sigma = sigma
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getitem__(self, idx):
+        x, y = self.dataset[idx]
+
+        with torch.no_grad():
+            y = y.to(self.device)
+            y = self.denoiser(y.unsqueeze(0), self.sigma).squeeze(0)
+
+        return x, y.cpu()
+        
+class ResidualDataset(dinv.datasets.HDF5Dataset):
+    def __init__(self,path, args, physics, **kwargs):
+        super().__init__(path=path, **kwargs)
+        self.physics = physics
+        self.device = torch.device("cpu")
+        self.physics = deepcopy(physics).to(self.device)
+        self.max_noise = args.max_noise
+        self.min_noise = args.min_noise
+        self.operation = args.operation
+
+    def __getitem__(self, idx):
+        item = super().__getitem__(idx)
+        x, y = item[0], item[1]
+        x = x.to(self.device)
+
+        y = y.to(self.device)
+        Ax = self.physics.A(x.unsqueeze(0)).squeeze(0)
+
+        if self.operation in ["Deblurring", "SuperResolution"]:
+            min_noise, max_noise = self.min_noise, self.max_noise
+        else:
+            Ax_max = Ax.max().item()
+            min_noise = self.min_noise * Ax_max
+            max_noise = self.max_noise * Ax_max
+
+        # Gaussian Noise generation
+        noise_level = torch.empty(1, device = self.device).uniform_(min_noise, max_noise)
+        noise_3d = noise_level.view(1, 1, 1)
+        Ax_noisy = Ax + torch.randn_like(Ax) * noise_3d
+        
+        return (Ax - y).float(), Ax_noisy.float()
+
+# ---- Base data generation functions ----
 def build_transforms(args):
     if args.operation in ['FourierPhaseRetrieval', 'CodedDiffraction', 'Ptychography']:
         def PhaseAmplitudeGeneration(img):
