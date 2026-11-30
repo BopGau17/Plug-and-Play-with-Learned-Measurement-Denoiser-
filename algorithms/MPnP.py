@@ -1,6 +1,5 @@
 from utils.operation_nested import add_nested, sub_nested
 from utils.compute_spectral_norm import compute_spectral_norm
-from .PR_solver import solver
 from utils.metrics import PSNR_p
 
 from torch.utils._pytree import tree_map
