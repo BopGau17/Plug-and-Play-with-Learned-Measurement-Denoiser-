@@ -1,0 +1,51 @@
+import torch
+import deepinv as dinv
+import os
+from pathlib import Path
+
+from utils.gen_utils import make_output_dir, save_json
+from data.data import build_base_data, build_data_measurement
+from .build_models import build_model_phase1
+
+def run_phase1(args):
+    out_dir = make_output_dir(args.out_dir, "phase1")
+    save_json(vars(args), os.path.join(out_dir, "config.json"))
+
+    data = build_data_measurement(args, "phase1", False)
+    model = build_model_phase1(args, physics=data['physics'], dataloader=data['train_dataloader']).to(args.device)
+    weight_decay = args.weight_decay_p1
+
+    optimizer = torch.optim.Adam(model.parameters(), lr = args.lr_p1, weight_decay= weight_decay) # Regularization included
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size = args.epoch_step_p1, gamma = args.gamma_p1)
+    ckpt_dir = Path(out_dir)/ args.operation / "ckpts"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    
+
+    trainer = dinv.Trainer(
+    model = model,
+    device = args.device,
+    save_path = str(ckpt_dir),
+    verbose = True,
+    physics = dinv.physics.ZeroNoise(),  # Simply a Placeholder
+    epochs = args.epoch_p1,
+    scheduler = scheduler,
+    optimizer = optimizer,
+    show_progress_bar = False,
+    train_dataloader = data["train_dataloader"], #(Ax - y, y)
+    eval_dataloader = data["val_dataloader"],
+    # plot_images = True, unnecessary, since defined below
+    online_measurements = False, # Set as this first
+    compare_no_learning = True,
+    no_learning_method = "y",
+    ckp_interval = 5)
+    #wandb_setup=wandb_setup)
+
+    trainer.train()
+    #wandb.run.finish()
+
+    # save the checkpoint for the warm-up in phase 2
+    phase1_ckpt_dir = Path(out_dir) / args.operation / "ckpts.pt"
+    torch.save(
+    {"model_state_dict": model.state_dict()},
+    phase1_ckpt_dir
+    )
