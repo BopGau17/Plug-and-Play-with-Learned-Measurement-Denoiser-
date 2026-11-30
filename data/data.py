@@ -53,6 +53,27 @@ class LoDoPaBDataset(Dataset):
         if self.transform is not None:
             img = self.transform(img)
         return img
+        
+def compute_noise_range(dataset, num_samples=50, 
+                        min_frac=0.0, max_frac=0.075, step_frac=0.005):
+    """
+    Scale noise range by signal magnitude, matching [0,1] image convention.
+    This was implemented since I notice that I messed up the scaling, since we are NO LONGER in image space anymore!
+    """
+    signals = []
+    for i in range(min(num_samples, len(dataset))):
+        x, y, *_ = dataset[i]
+        signals.append(x.flatten()) # Note that I write x here, since we mainly use it for p2 and p3, thus, the x stands for Ax instead...
+    
+    signals    = torch.cat(signals)
+    signal_max = signals.max().item()   # e.g. ~150
+
+    return {
+        "min_noise":   min_frac  * signal_max,
+        "max_noise":   max_frac  * signal_max,
+        "noise_step":  step_frac * signal_max,
+        "signal_max":  signal_max,          # reuse for PSNR max_pixel
+    }
 
 class CDC(nn.Module):
     def __init__(self, img_size, device, J=4, mask_type="random", dtype=torch.complex64, seed=None):
