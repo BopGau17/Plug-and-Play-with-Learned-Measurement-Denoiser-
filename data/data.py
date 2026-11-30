@@ -1,0 +1,473 @@
+from torch.utils.data import Dataset, DataLoader
+from torchvision import transforms
+import torchvision
+import deepinv as dinv
+from pathlib import Path
+import time
+from deepinv.utils.demo import load_dataset, load_degradation
+from deepinv.utils import load_torch_url
+import torch
+import numpy as np
+from copy import deepcopy
+import copy
+from scipy.optimize import brentq
+import h5py
+
+from .NoiseOnlyDataset import ResidualDataset
+from .denoised_data import DenoisedMeasurementDataset
+from data.load_CT_datasets import LoDoPaBDataset
+from utils.CD_operator import CDC
+from utils.GaussianBlurGenerator import GaussianBlurGenerator
+from utils.ShortNoise import ShortNoise, AmplitudePoissonNoise
+from utils.LaplaceNoise import LaplaceNoise
+from utils.Subsample_CT import Subsampling
+
+class ApplyAToX(Dataset):
+    """Returns (A(x) + bias, y, *rest); the HDF5 dataset itself gets no transform."""
+    def __init__(self, base, physics_cpu, bias=0.0):
+        self.base = base
+        self.physics = physics_cpu
+        self.bias = bias
+
+    def __len__(self):
+        return len(self.base)
+
+    def __getitem__(self, i):
+        item = self.base[i]
+        x, y, rest = item[0].to("cpu"), item[1], tuple(item[2:])
+        if x.ndim == 3:
+            x = x.unsqueeze(0)
+        with torch.no_grad():
+            Ax = self.physics.A(x).squeeze(0)
+        if Ax.ndim == 4:
+            Ax = Ax.squeeze(0)
+        return (Ax + self.bias, y) + rest
+
+def build_transforms(args):
+    if args.operation in ['FourierPhaseRetrieval', 'CodedDiffraction', 'Ptychography']:
+        def PhaseAmplitudeGeneration(img):
+            img = img.to("cpu")
+            mag = (img[0] + img[1])/2
+            scaled_B = img[2]*2*torch.pi - torch.pi 
+            random_shift = torch.FloatTensor(1).uniform_(-torch.pi, torch.pi)*torch.ones_like(img[2])
+            scaled_B += random_shift 
+            cplx_img = mag*torch.exp(1j*scaled_B) 
+            if args.operation == "Ptychography":
+                cplx_img = cplx_img.unsqueeze(0)
+            return cplx_img.cpu() 
+        
+        train_transform = transforms.Compose([
+                    transforms.RandomCrop(args.img_size),
+                    transforms.RandomHorizontalFlip(p=0.5),
+                    transforms.RandomVerticalFlip(p=0.5),
+                    transforms.RandomApply([transforms.RandomRotation((90, 90))], p=0.5),
+                    transforms.ToTensor(),
+                    PhaseAmplitudeGeneration])           
+
+        test_transform = transforms.Compose([
+        transforms.CenterCrop(args.img_size_test),
+        transforms.ToTensor(),
+        PhaseAmplitudeGeneration,
+    ])     
+        
+    else:
+        to_tensor = [transforms.ToTensor()]
+        train_crop = [transforms.RandomCrop(args.img_size)]
+        test_crop  = [transforms.CenterCrop(args.img_size_test)]
+
+        train_transform = transforms.Compose(
+            train_crop + [
+                transforms.RandomHorizontalFlip(p=0.5),
+                transforms.RandomVerticalFlip(p=0.5),
+                transforms.RandomApply([transforms.RandomRotation((90, 90))], p=0.5),
+            ] + to_tensor
+        )
+        test_transform = transforms.Compose(test_crop + to_tensor)
+
+    if args.n_channels == 1: 
+        transform_bw = transforms.Grayscale()
+        train_transform = transforms.Compose([transform_bw] + train_transform.transforms)
+        test_transform = transforms.Compose([transform_bw] + test_transform.transforms)
+
+    return train_transform, test_transform
+
+def build_noise_model(args):
+   if args.noise_mode == "Poisson":
+        noise_level_img = args.gain
+        noise_model = dinv.physics.PoissonNoise(1 / noise_level_img, clip_positive=True, normalize = True)
+   elif args.noise_mode == "Gaussian":
+        noise_level_img = args.sigma
+        noise_model = dinv.physics.GaussianNoise(sigma = noise_level_img)
+   elif args.noise_mode == "PoissonGaussian":
+     # This is a mixture of both noise above, which is more complicated
+        gain = args.gain
+        sigma = args.sigma
+        noise_model = dinv.physics.PoissonGaussianNoise(gain=gain, sigma=sigma)
+   elif args.noise_mode == "LogPoisson":
+        N0 = args.N0
+        mu = args.mu
+        noise_model = dinv.physics.LogPoissonNoise(N0=N0, mu=mu)  
+   elif args.noise_mode == "Laplace":
+        b = args.b
+        noise_model = LaplaceNoise(b=b)
+   elif args.noise_mode == "Rician":
+        sigma = args.sigma
+        noise_model = dinv.physics.RicianNoise(sigma=sigma)
+   elif args.noise_mode == "ShortNoise":
+        alpha = args.gain
+        noise_model = ShortNoise(alpha=alpha)
+   elif args.noise_mode == "CDPoisson":
+        alpha = args.gain
+        noise_model = AmplitudePoissonNoise(alpha=alpha)
+   else:
+        raise ValueError("Under construction")
+   return noise_model
+
+def build_kernel(args):
+    #---- Superresolution task -----#
+    if args.operation in ("Superresolution", "Deblurring"):
+        if args.blur_type == "gaussian_blur":
+            psf_size = (args.blur_kernel_size,  args.blur_kernel_size)
+            kernel_generator = GaussianBlurGenerator(psf_size, sigma_min=args.blur_sigma, sigma_max=args.blur_sigma,
+                                                            num_channels=args.n_channels,device=args.device)
+            kernel = kernel_generator.step(batch_size=1)
+            kernel_torch = kernel["filter"]
+        elif args.blur_type == "motion_blur":
+            kernel_torch = load_degradation("Levin09.npy", args.base_dir / "degradations" / "kernels", index=args.blur_kernel_idx)
+            kernel_torch = kernel_torch.unsqueeze(0).unsqueeze(0).float()
+        elif args.blur_type == "uniform_blur":
+            kernel_size = args.blur_kernel_size
+            kernel_torch = torch.ones((args.n_channels, kernel_size, kernel_size), device=args.device)
+        elif args.blur_type == "preload":
+            kernel_torch = load_degradation("kernels_12.npy", args.base_dir / "degradations" / "kernels", index=args.blur_kernel_idx)
+            kernel_torch = kernel_torch.unsqueeze(0).unsqueeze(0).float()    
+    else:
+       kernel_torch = None
+
+    return kernel_torch
+
+def build_base_data(args, train_transform, test_transform):
+    r"""
+      This function builds the base data needed for training phase
+    """
+    if args.operation == "MRI":
+        train_dataset = dinv.datasets.SimpleFastMRISliceDataset(args.base_dir, anatomy=args.anatomy, train=True,  train_percent=1.0, transform=train_transform, download=False)
+        test_dataset = dinv.datasets.SimpleFastMRISliceDataset(args.base_dir, anatomy=args.anatomy, train=False, train_percent=1.0, transform=test_transform, download=False)
+
+    elif args.operation == "CT" and args.dataset_name == "LoDoPaB":
+        data_dir = Path("/work/tdnguyen/pnp/Plug-and-play-with-measurement-denoising/LoDoPaB-Master")
+        train_dataset = LoDoPaBDataset(root=data_dir / "ground_truth_train", split="train", transform=train_transform)
+        val_dataset = LoDoPaBDataset(root=data_dir / "ground_truth_validation", split="validation", transform=test_transform)
+        test_dataset = LoDoPaBDataset(root=data_dir / "ground_truth_test", split="test", transform=test_transform)
+    else:
+        bsds500_dir = Path.home() / "datasets" / "BSDS500"
+        test_dataset = dinv.datasets.BSDS500(bsds500_dir, train = False ,download = True, transform = test_transform)
+        
+        if args.dataset_name == "BSDS500":
+            base_train = dinv.datasets.BSDS500(bsds500_dir,train = True,download = True, transform = None)
+            indices = torch.randperm(len(base_train))
+            n_val_images = 40
+
+            val_dataset = torch.utils.data.Subset(dinv.datasets.BSDS500(bsds500_dir, train=True, download=True, transform=test_transform),indices[-n_val_images:])
+            train_dataset = torch.utils.data.Subset(dinv.datasets.BSDS500(bsds500_dir, train=True, download=True, transform=train_transform),indices[:-n_val_images])
+        
+        elif args.dataset_name == "DIV2K":
+            train_dataset = dinv.datasets.DIV2K(args.base_dir, mode="train", download=True, transform=train_transform)
+            val_dataset = dinv.datasets.DIV2K(args.base_dir, mode="val", download=True, transform=test_transform)
+
+    return train_dataset, test_dataset, val_dataset
+
+
+def get_physics_by_task(args, noise_model, kernel_torch, train=True):
+    r"""
+        This function generates phyiscs by task given
+        :param operation str: the task that are currently getting dealt with
+        :param noise_model dinv.physics.NoiseModel: the noise model for the physics
+        :param device torch.device: device we are currently working on
+        :param kernel_torch torch.kernel: convolutional kernel for specific task 
+        :param n_channels torch.float | float: number of channels in image
+        :param img_size torch.float | float: size of images to be processed
+
+        TODO: the MRI and CT parts are unfinished, as I have NOT read the manual for using the physics, as well as decided on which data sets that should be used!
+    """
+    if train:
+        img_size = args.img_size
+    else:
+        img_size = args.img_size_test
+
+    if args.operation == "Deblurring":
+#------ Deblurring task------------#
+        physics = dinv.physics.BlurFFT(
+        img_size=(args.n_channels, img_size, img_size),
+        filter=kernel_torch,
+        device=args.device,
+        noise_model= noise_model)
+    
+    elif args.operation == "Superresolution":
+#------ Super-Resolution task ------#
+        factor = args.factor
+        physics = dinv.physics.Downsampling(
+            img_size=(args.n_channels, img_size, img_size),
+            factor=factor,
+            filter=kernel_torch,
+            device=args.device,
+            noise_model= noise_model)
+    elif args.operation == "CodedDiffraction":
+#------- Coded Diffraction task ------------------#        
+        B = CDC(img_size=img_size, J = args.J, device=args.device, mask_type=args.mask_type)
+        physics = dinv.physics.Physics(A = B,
+                                   noise_model=noise_model,
+                                   device=args.device)
+    elif args.operation == "Inpainting":
+#------- Inpainting task ------------------# 
+        physics = dinv.physics.Inpainting(img_size=(args.n_channels, img_size, img_size),
+                                          mask = args.mask_inpaint,
+                                          device=args.device,
+                                          noise_model=noise_model)
+
+    elif args.operation == "CT":
+#------- CT task -------------------# 
+        if train:
+            num_angles = args.num_angles
+        else:
+            num_angles = args.num_angles_test
+        base_physics = dinv.physics.Tomography(angles = torch.linspace(0,180, num_angles, device=args.device),
+                                           img_width = img_size, normalize=args.normalize_CT, 
+                                           parallel_computation = True,
+                                           device = args.device, noise_model = noise_model)   
+        if args.num_angles != args.num_subsample:
+            S = Subsampling(num_subsample=args.num_subsample, device=args.device)
+            physics = dinv.physics.LinearPhysics(A=lambda z: S(base_physics.A(z)), device=args.device,
+                                                img_size=(args.n_channels, img_size, img_size), noise_model=noise_model) 
+        else:
+            physics = base_physics
+
+    return physics
+
+def is_valid_h5(path):
+    """Checks if the HDF5 file exists and contains the required datasets."""
+    if not path.exists():
+        return False
+    try:
+        with h5py.File(path, 'r') as f:
+            return 'x' in f and 'y' in f
+    except OSError:
+        # File is corrupted or unreadable
+        return False
+
+
+# For phase2 and phase3
+def build_data_measurement(args, phase, apply_A=True, save_dir= None, example_dataset = False, denoiser=None, sigma = None):
+    train_transform, test_transform = build_transforms(args)
+    train_dataset, test_dataset, val_dataset = build_base_data(args, train_transform=train_transform, test_transform=test_transform)
+    
+    kernel_torch_train = build_kernel(args)
+    kernel_torch_eval = build_kernel(args)
+
+    noise_model = build_noise_model(args)
+    
+    physics_train = get_physics_by_task(args, noise_model, kernel_torch_train, train=True)
+    physics_eval = get_physics_by_task(args, noise_model, kernel_torch_eval, train=False)
+
+    if args.vary_noise:
+        load_physics_generator_params = True
+    else:
+        load_physics_generator_params = False
+
+    cpu_args = copy.copy(args)
+    cpu_args.device = torch.device("cpu")
+
+    kernel_torch_cpu = build_kernel(cpu_args)
+    physics_train_cpu = get_physics_by_task(cpu_args, noise_model, kernel_torch_cpu, train=True)
+    physics_eval_cpu  = get_physics_by_task(cpu_args, noise_model, kernel_torch_cpu, train=False)
+
+    physics_genarator = None #Init
+    if args.vary_noise:
+        if args.noise_mode == "Poisson":
+            physics_genarator = dinv.physics.generator.GainGenerator(gain_min=args.noise_gen_min, gain_max=args.noise_gen_max, device=args.device)
+        elif args.noise_mode == "Gaussian" or args.noise_mode == "Rician":
+            physics_genarator = dinv.physics.generator.SigmaGenerator(sigma_min=args.noise_gen_min, sigma_max=args.noise_gen_max, device=args.device)
+        
+    if physics_genarator is None:
+        if args.noise_mode == "Poisson":
+            noise_param = args.gain
+        elif args.noise_mode == "Gaussian":
+            noise_param = args.sigma
+        elif args.noise_mode == "Laplace":
+            noise_param = args.b
+        elif args.noise_mode == "ShortNoise":
+            noise_param = args.gain
+        elif args.noise_mode == "Rician":
+            noise_param = args.sigma
+        elif args.noise_mode == "LogPoisson":
+            noise_param = args.N0
+        elif args.noise_mode == "CDPoisson":
+            noise_param = args.gain
+        elif args.noise_mode == "ShortNoise":
+            noise_param = args.gain
+        else:
+            noise_param = 0.0  # Default value for other noise modes
+    else:
+        noise_param = 100.0  # Indicate that the noise parameter is varying during training
+
+
+    if save_dir is None:
+        if args.operation == "Deblurring":
+            measurement_dir = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}").resolve()
+        elif args.operation == "Superresolution":
+            measurement_dir = (args.base_dir / "measurements" / args.operation / f"{args.dataset_name}" / f"{args.n_channels}" /f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.factor}").resolve()
+        elif args.operation == "CT":
+            measurement_dir = (args.base_dir / "measurements" / args.operation / f"{args.dataset_name}" / f"{args.n_channels}" / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.num_subsample}").resolve()
+        else:
+            measurement_dir = (args.base_dir / "measurements" / args.operation / f"{args.dataset_name}" / f"{args.n_channels}" / f"{args.noise_mode}_noise" / f"{noise_param:.2f}").resolve()
+    else:
+        measurement_dir = Path(save_dir).resolve()
+
+    train_save_dir = measurement_dir / "train"
+    eval_save_dir  = measurement_dir / "Eval"
+
+    train_dataset_path = train_save_dir / "dinv_dataset0.h5"
+    eval_dataset_path  = eval_save_dir  / "dinv_dataset0.h5"
+
+    # Define lock directories
+    train_save_dir.mkdir(parents=True, exist_ok=True)
+    eval_save_dir.mkdir(parents=True, exist_ok=True)
+    train_lock_dir = train_save_dir / "generation.lock"
+    eval_lock_dir = eval_save_dir / "generation.lock"
+
+    # Generate Training dataset safely
+    #if not train_dataset_path.exists():
+    if not is_valid_h5(train_dataset_path):
+        try:
+            # Atomically attempt to acquire the generation lock
+            train_lock_dir.mkdir(exist_ok=False)
+            
+            # Double check existence now that we own the lock
+            if not train_dataset_path.exists():
+                train_dataset_path = dinv.datasets.generate_dataset(
+                    train_dataset=train_dataset,
+                    test_dataset=None,
+                    val_dataset=None,
+                    physics=physics_train_cpu,
+                    device=torch.device("cpu"),
+                    save_dir=measurement_dir/"train",
+                    train_datapoints=args.n_train_images,
+                    num_workers=args.num_workers,
+                    overwrite_existing=True,
+                    # This is NEW
+                    physics_generator=physics_genarator,
+                    save_physics_generator_params=True
+                )   
+            train_lock_dir.rmdir()  # Release lock
+        except FileExistsError:
+            print(f"Job {args.operation} is waiting for training dataset generation to complete...")
+            while train_lock_dir.exists() or not train_dataset_path.exists():
+                time.sleep(5)  # Wait 5 seconds and poll again
+
+    if not is_valid_h5(eval_dataset_path):
+        try:
+            eval_lock_dir.mkdir(exist_ok=False)
+            
+            if not eval_dataset_path.exists():
+                eval_dataset_path = dinv.datasets.generate_dataset(
+                    train_dataset=None,
+                    test_dataset=test_dataset,
+                    val_dataset=val_dataset,
+                    physics=physics_eval_cpu,
+                    device=torch.device("cpu"),
+                    save_dir=measurement_dir/"Eval",
+                    val_datapoints=args.n_val_images,
+                    test_datapoints=args.n_test_images,
+                    num_workers=args.num_workers,
+                    overwrite_existing=True,
+                    physics_generator=physics_genarator,
+                    save_physics_generator_params=True
+                )   
+            eval_lock_dir.rmdir()
+        except FileExistsError:
+            print(f"Job {args.operation} is waiting for evaluation dataset generation to complete...")
+            while eval_lock_dir.exists() or not eval_dataset_path.exists():
+                time.sleep(5)
+    if apply_A:
+        def apply_physics_A(img):
+            img = img.to("cpu")
+            if img.ndim == 3:
+                img = img.unsqueeze(0)
+            output = physics_train_cpu.A(img).squeeze(0)
+
+            if output.ndim == 4:
+                output = output.squeeze(0)
+            return output + args.bias # Move tensor to device
+    
+        def apply_physics_A_val(img):
+            img = img.to("cpu")
+            if img.ndim == 3:
+                img = img.unsqueeze(0)
+            output = physics_eval_cpu.A(img).squeeze(0)
+            
+            if output.ndim == 4:
+                output = output.squeeze(0)
+
+            return output + args.bias # Move tensor to device
+        
+        transforms_mid_train = transforms.Compose([apply_physics_A])
+        transforms_mid_eval = transforms.Compose([apply_physics_A_val])
+    else:
+        transforms_mid_train = None
+        transforms_mid_eval = None
+
+    def make_ds(path, split, physics_cpu):
+        base = dinv.datasets.HDF5Dataset(path=path, split=split, transform=None,
+                                     load_physics_generator_params=load_physics_generator_params)
+        return ApplyAToX(base, physics_cpu, args.bias) if apply_A else base
+
+    if phase == "phase1":
+        train_dataset = ResidualDataset(path=train_dataset_path,args=args,physics=physics_train, split = "train")
+        test_dataset = ResidualDataset(path=eval_dataset_path,args=args,physics=physics_eval, split= "test")
+        val_dataset = ResidualDataset(path=eval_dataset_path,args=args,physics=physics_eval, split = "val")
+    else:
+        if denoiser is not None:
+            train_dataset = DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset(path=train_dataset_path, split = 'train', transform = transforms_mid_train), denoiser, sigma, args.device)
+            test_dataset = DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset(path=eval_dataset_path, split= "test", transform = transforms_mid_eval), denoiser, sigma, args.device)
+            val_dataset = DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset(path=eval_dataset_path, split = 'val', transform = transforms_mid_eval), denoiser, sigma, args.device)
+        else:
+            train_dataset = make_ds(train_dataset_path, "train", physics_train_cpu)
+            val_dataset   = make_ds(eval_dataset_path,  "val",   physics_eval_cpu)
+            test_dataset  = make_ds(eval_dataset_path,  "test",  physics_eval_cpu)
+        
+        if example_dataset:
+            example_dataset = torch.utils.data.Subset(test_dataset, [48])
+        
+    
+    train_dataloader = DataLoader(train_dataset, batch_size=args.batch_size, num_workers=args.num_workers, shuffle=True, pin_memory=True)
+    val_dataloader = DataLoader(val_dataset, batch_size=1, num_workers=args.num_workers, shuffle=False, pin_memory=True)
+    test_dataloader = DataLoader(test_dataset, batch_size=1, num_workers=args.num_workers, shuffle=False, pin_memory=True)  
+
+
+    
+    if phase == "phase1":
+        return {
+        "physics": physics_train,
+        "physics_eval": physics_eval,
+        "train_dataloader": train_dataloader,
+        "val_dataloader": val_dataloader,
+        "test_dataloader": test_dataloader,
+        "dataset_path": train_dataset_path,
+        "dataset_path_eval": eval_dataset_path
+    }
+    else:
+        if example_dataset:
+            example_dataloader = DataLoader(example_dataset, batch_size= 1, num_workers=args.num_workers, shuffle=False, pin_memory=True) 
+        else:
+            example_dataloader = None
+        return {
+        "physics": physics_train,
+        "physics_eval": physics_eval,
+        "train_dataloader": train_dataloader,
+        "val_dataloader": val_dataloader,
+        "test_dataloader": test_dataloader,
+        "example_dataloader": example_dataloader,
+        "dataset_path": train_dataset_path,
+        "dataset_path_eval": eval_dataset_path,
+    }
+
