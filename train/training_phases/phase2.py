@@ -3,14 +3,11 @@ import deepinv as dinv
 import os
 import gc
 from pathlib import Path
-#import wandb
 
-# From my repo
 from utils.gen_utils import make_output_dir, save_json
-from data.data import build_base_data, build_data_measurement
+from data.data import build_base_data, build_data_measurement, compute_noise_range
 from .build_models import build_final_model
 from .trainer import Trainer_p2
-from data.load_CT_datasets import compute_noise_range
 
 def run_phase2(args):
     out_dir = make_output_dir(args.out_dir, "phase2")
