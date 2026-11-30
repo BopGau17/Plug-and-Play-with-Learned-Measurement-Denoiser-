@@ -14,14 +14,46 @@ from scipy.optimize import brentq
 import h5py
 import math
 
-from data.load_CT_datasets import LoDoPaBDataset
 from utils.CD_operator import CDC
 from utils.GaussianBlurGenerator import GaussianBlurGenerator
-from utils.ShortNoise import ShortNoise, AmplitudePoissonNoise
-from utils.LaplaceNoise import LaplaceNoise
+from utils.ShotNoise import ShortNoise, AmplitudePoissonNoise
 from utils.Subsample_CT import Subsampling
 
 # ---- Helper class for easier data generation ----
+class LoDoPaBDataset(Dataset):
+    r"""
+        This function was solely born to mimic the structure of BSDS500Dataset module from deepinv for easier call
+        NOTE: in order to use this, the LoDoPaB-Dataset must be downloaded from the original repo. Link: https://zenodo.org/records/3384092
+    """
+
+    def __init__(self, root: str | Path, split:str = "train", transform=None):
+        super().__init__()
+        self.root = root if isinstance(root, Path) else Path(root)
+        self.split = split
+        self.transform = transform
+        
+        pattern = os.path.join(self.root, f"ground_truth_{self.split}_*.hdf5")
+        files = sorted(glob.glob(pattern))
+        self._index = []
+        for fpath in files:
+            with h5py.File(fpath, 'r') as f:
+                n = f['data'].shape[0]
+            self._index.extend([(fpath, i) for i in range(n)])
+
+    def __len__(self):
+        return len(self._index)
+    
+    def __getitem__(self, idx):
+        fpath, local_idx = self._index[idx]
+        with h5py.File(fpath, 'r') as f:
+            img = torch.from_numpy(f['data'][local_idx])  
+
+        img = img.unsqueeze(0)  
+
+        if self.transform is not None:
+            img = self.transform(img)
+        return img
+
 class CDC(nn.Module):
     def __init__(self, img_size, device, J=4, mask_type="random", dtype=torch.complex64, seed=None):
         super().__init__()
