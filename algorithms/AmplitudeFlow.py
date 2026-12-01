@@ -2,7 +2,9 @@ import torch
 import deepinv as dinv
 import numpy as np
 import time
-from .utils_CD import PSNR_P, complex_sign, complex_TV_prox, spectral_init, grad_descent_new, complex_tv_prox
+from utils.metrics import PSNR_P
+
+#, complex_sign, spectral_init, grad_descent_new, complex_tv_prox
 
 TV = dinv.optim.TVPrior(n_it_max = 100)
 p_loss_phase = PSNR_P()
@@ -10,9 +12,32 @@ p_loss = dinv.metric.PSNR(max_pixel=None)
 m_loss = dinv.metric.SSIM()
 s_loss = dinv.metric.SNR()
 
+def complex_sign(z, eps = 1e-12):
+    absz = torch.abs(z)
+    return torch.where(absz > eps, z / absz, torch.zeros_like(z))
+
+
+def grad_descent_new(x0, y, grad, num_subit, a=1.0, eps=1e-5, verbose=False):
+    r"""
+      Non-accelerated version of Gradient descent, compatible with Amplitude Flow
+    """
+    x = x0.clone()
+    lr = 1/a
+
+    for ik in range(num_subit):
+      x_old = x
+      x = x - lr * grad(x)
+      if torch.linalg.norm(x - x_old)/(torch.linalg.norm(x_old) + 1e-6) < eps:
+        break
+      if verbose:
+        print(f"Gradient norm: {torch.linalg.norm(grad(x)):.3f} and Rel. Error: {torch.linalg.norm(x - x_old)/(torch.linalg.norm(x_old) + 1e-6):.3e}")
+    return x
+
+
 def FBS_new(x0, y, grad, num_subit, a=1.0, eps=1e-5, verbose=False, regularized=False, prox=None):
     r"""
-      This is the version of Amplitude Flow with regularization 
+      This is a version of Amplitude Flow with regularization.
+      This simply corresponds to Proximal Gradient Descent. 
     """
     x = x0.clone()
     lr = 1/a
