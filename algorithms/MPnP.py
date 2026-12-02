@@ -1,4 +1,5 @@
 from utils.metrics import PSNR_p
+from .AmplitudeFlow import grad_descent_new, complex_TV_prox, complex_sign
 
 from torch.utils._pytree import tree_map
 import torch
@@ -281,8 +282,8 @@ def ADMM_1(args, x0, sigma1, y_m, num_iter, num_subit, physics, our_model, B,
             return TV.nabla_adjoint(TV.nabla(x_tv) - z2 - b2)
 
 
-          g_tv = TV.nabla(x_tv)                               # keep full TV shape
-          grad_tv = TV.nabla_adjoint(g_tv - z2_tv - b2_tv)    # same shape convention
+          g_tv = TV.nabla(x_tv)                           
+          grad_tv = TV.nabla_adjoint(g_tv - z2_tv - b2_tv)    
           grad_tv = grad_tv.squeeze(1) if x.dim() == 3 else grad_tv
           if mode == "TV":
             grad = lambda x: (B.adjoint(B.linear_forward(x) - u1 * complex_sign(B.linear_forward(x))) + alpha * tv_grad_term(x, z2, b2).squeeze(1))
