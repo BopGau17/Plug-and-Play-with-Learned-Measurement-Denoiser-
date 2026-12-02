@@ -2,32 +2,33 @@ import torch
 import deepinv as dinv
 import os
 from pathlib import Path
+from omegaconf import OmegaConf
 
 from utils.gen_utils import make_output_dir, save_json
 from data.data import build_base_data, build_data_measurement
 from .build_models import build_model_phase1
 
-def run_phase1(args):
-    out_dir = make_output_dir(args.out_dir, "phase1")
-    save_json(vars(args), os.path.join(out_dir, "config.json"))
+def run_phase1(cfg):
+    out_dir = make_output_dir(cfg.out_dir, "phase1")
+    OmegaConf.save(cfg, Path(out_dir) / "config.yaml")
+    
+    data = build_data_measurement(cfg, "phase1", False)
+    model = build_model_phase1(cfg, physics=data['physics'], dataloader=data['train_dataloader']).to(cfg.execution.device)
+    weight_decay = cfg.weight_decay_p1
 
-    data = build_data_measurement(args, "phase1", False)
-    model = build_model_phase1(args, physics=data['physics'], dataloader=data['train_dataloader']).to(args.device)
-    weight_decay = args.weight_decay_p1
-
-    optimizer = torch.optim.Adam(model.parameters(), lr = args.lr_p1, weight_decay= weight_decay) # Regularization included
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size = args.epoch_step_p1, gamma = args.gamma_p1)
-    ckpt_dir = Path(out_dir)/ args.operation / "ckpts"
+    optimizer = torch.optim.Adam(model.parameters(), lr = cfg.lr_p1, weight_decay= weight_decay) # Regularization included
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size = cfg.epoch_step_p1, gamma = cfg.gamma_p1)
+    ckpt_dir = Path(out_dir)/ cfg.operation / "ckpts"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     
 
     trainer = dinv.Trainer(
     model = model,
-    device = args.device,
+    device = cfg.execution.device,
     save_path = str(ckpt_dir),
     verbose = True,
     physics = dinv.physics.ZeroNoise(),  # Simply a Placeholder
-    epochs = args.epoch_p1,
+    epochs = cfg.epoch_p1,
     scheduler = scheduler,
     optimizer = optimizer,
     show_progress_bar = False,
