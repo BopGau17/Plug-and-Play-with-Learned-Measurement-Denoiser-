@@ -33,6 +33,97 @@ def grad_descent_new(x0, y, grad, num_subit, a=1.0, eps=1e-5, verbose=False):
         print(f"Gradient norm: {torch.linalg.norm(grad(x)):.3f} and Rel. Error: {torch.linalg.norm(x - x_old)/(torch.linalg.norm(x_old) + 1e-6):.3e}")
     return x
 
+def complex_TV_prox(x, gamma):
+  r"""
+    return proximal mapping of TV in case of complex-valued tensor
+    This simply corresponds to taking simples proximal mapping version of the L_1 norm for complex numbers, i.e. for the parametrization \|\nabla f\|_1
+  """
+  sgn = complex_sign(x)
+  mag = torch.abs(x)
+  y = torch.maximum(mag-gamma, torch.zeros_like(mag))
+
+  return y * sgn
+def complex_tv_prox(f, gamma, num_iter=200, tol=1e-5):
+    """
+    Proximal operator of anisotropic complex-valued L1-TV.
+    This version corresponds instead to the "direct" parametrization TV(f) instead. To be more precise, this function instead approximates the solution of the proximal problem
+    
+    argmin_u 0.5 * \|u-f\|^2 + gamma * TV(u)
+    
+    """
+    if gamma < 0:
+        raise ValueError("gamma must be nonnegative")
+
+    if gamma == 0:
+        return f.clone()
+
+    # ---- Hand-implemented the nabla (finite-difference) operator ----
+    def gradient(u):
+        dx = torch.zeros_like(u)
+        dy = torch.zeros_like(u)
+
+        dx[..., :-1] = u[..., 1:] - u[..., :-1]
+        dy[..., :-1, :] = u[..., 1:, :] - u[..., :-1, :]
+
+        return dx, dy
+
+    # ---- Adjoint of the nabla (finite-difference) operator ----
+    def adjoint(px, py):
+        dx_adj = torch.cat(
+            [torch.zeros_like(px[..., :1]), px[..., :-1]],
+            dim=-1
+        ) - px
+
+        dy_adj = torch.cat(
+            [torch.zeros_like(py[..., :1, :]), py[..., :-1, :]],
+            dim=-2
+        ) - py
+
+        return dx_adj + dy_adj
+
+    # ||K||^2 <= 8 for the 2D forward-difference operator, this is a well-known result.
+    tau = 0.3
+    sigma = 0.3
+    theta = 1.0
+
+    u = f.clone()
+    u_bar = u.clone()
+
+    px = torch.zeros_like(f)
+    py = torch.zeros_like(f)
+
+    for _ in range(num_iter):
+        u_old = u
+
+        # ---- Dual update ----
+        gx, gy = gradient(u_bar)
+
+        px = px + sigma * gx
+        py = py + sigma * gy
+
+        px = px / torch.clamp(
+            torch.abs(px) / gamma, min=1.0
+        )
+        py = py / torch.clamp(
+            torch.abs(py) / gamma, min=1.0
+        )
+
+        # ---- Primal update: prox of 0.5 * ||u - f||^2 ----
+        u = (u - tau * adjoint(px, py) + tau * f) / (1 + tau)
+
+        # ---- Extrapolation step (~acceleration)  ----
+        u_bar = u + theta * (u - u_old)
+
+        # ---- Optional stopping criterion ----
+        rel_err = (
+            torch.linalg.vector_norm(u - u_old)
+            / (torch.linalg.vector_norm(u_old) + 1e-8)
+        )
+
+        if rel_err.item() < tol:
+            break
+
+    return u
 
 def FBS_new(x0, y, grad, num_subit, a=1.0, eps=1e-5, verbose=False, regularized=False, prox=None):
     r"""
