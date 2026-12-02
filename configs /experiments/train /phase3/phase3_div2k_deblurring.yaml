@@ -1,1 +1,34 @@
+experiments:
+   name: phase3_div2k_deblurring
+   operation: "Deblurring"
+   seed: 17
 
+training:
+   phase: phase3
+   epoch_p3: 10
+   batch_size: 20
+   num_workers: 0
+   max_noise: 0.075
+   min_noise: 0.0
+   noise_step: 0.01
+   warmup_phase2: True
+   mu_p3: 1e-3
+   alpha_p3: 0.5
+
+datasets:
+  dataset_name: "DIV2K"
+  img_size: 128
+  img_size_test: 256
+  n_channels: 3
+  n_train_images: 800
+  n_val_images: 100
+  n_test_images: 68
+
+noise:
+  noise_mode: "Poisson"
+  gain: 40
+
+model:
+  nb: 4
+  bias: 0.0
+   
