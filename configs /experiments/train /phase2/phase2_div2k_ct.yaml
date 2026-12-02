@@ -1,0 +1,37 @@
+experiments:
+   name: phase2_div2k_ct
+   operation: "CT"
+   seed: 17
+
+training:
+   phase: phase2
+   epoch_p2: 1000
+   lr_p2: 1e-4
+   gamma_p2: 0.999975
+   batch_size: 16
+   num_workers: 0
+   max_noise: 0.075
+   min_noise: 0.0
+   noise_step: 0.01
+
+datasets:
+  dataset_name: "DIV2K"
+  img_size: 128
+  img_size_test: 256
+  n_channels: 3
+  n_train_images: 800
+  n_val_images: 100
+  n_test_images: 68
+  num_angles: 180
+  num_angles_test: 180
+  num_subsample: 180
+  normalize_CT: True
+
+noise:
+  noise_mode: "Rician"
+  sigma: 0.025
+
+model:
+  nb: 4
+  bias: 0.0
+   
