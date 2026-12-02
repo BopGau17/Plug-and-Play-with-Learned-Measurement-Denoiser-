@@ -1,0 +1,33 @@
+python -m experiments.train --phase phase2 --operation "CodedDiffraction" --epoch-p2 1000 --nb 4\
+     --img-size-test 256 --noise-mode "ShortNoise" --gain 40  \
+     --n-channels 3 --J 1 --dataset-name "DIV2K" --batch-size 16\
+     --n-train-images 800 --n-val-images 100 --n-test-images 68 --num-workers 0 --max-noise 0.06 --min-noise 0.00 --noise-step 0.01 
+
+experiments:
+   name: phase1_div2k_cdp
+   operation: "CodedDiffraction"
+   seed: 17
+
+training:
+   phase: phase1
+   epoch_p1: 200
+
+datasets:
+  dataset_name: "DIV2K"
+  img_size: 128
+  img_size_test: 256
+  n_channels: 3
+  n_train_images: 800
+  n_val_images: 100
+  n_test_images: 68
+  J: 1
+  mask_type: "random"
+
+noise:
+  noise_mode: "ShotNoise"
+  gain: 20
+
+model:
+  nb: 4
+  bias: 0.0
+   
