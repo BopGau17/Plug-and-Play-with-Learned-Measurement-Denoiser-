@@ -68,10 +68,10 @@ def run_phase2(args):
         max_pixel = noise_scaling['signal_max']
         if args.operation == "Ptychography":
             losses = dinv.loss.SupLoss(metric = dinv.metric.NMSE())
-            metric = dinv.metric.PSNR(max_pixel=None) # The PSNR must be calculated based on largest pixel value instead...
+            metric = dinv.metric.PSNR(max_pixel=None) 
         else:
             losses = dinv.loss.SupLoss(metric = dinv.metric.NMSE())
-            metric = dinv.metric.PSNR(max_pixel=None) # For the CDP task, we can try using SNR as an evaluation metric instead of PSNR 
+            metric = dinv.metric.PSNR(max_pixel=None) 
     else:
         min_noise = args.min_noise
         max_noise = args.max_noise
@@ -94,14 +94,13 @@ def run_phase2(args):
     show_progress_bar = False,
     train_dataloader = data["train_dataloader"], # (Ax, y)
     eval_dataloader = data["val_dataloader"],
-    plot_images = False, ## really heavy...
-    online_measurements = False, # Set as this first
-    compare_no_learning = False, # Turned off no learning due to memory issue 
-    #no_learning_method = "y",
+    plot_images = False, 
+    online_measurements = False, 
+    compare_no_learning = False, 
     metrics = metric,
     ckp_interval = 300,
     min_noise = min_noise,
-    max_noise = max_noise, # Going over 0.055 seems to make the training phase spiral instead of converging.
+    max_noise = max_noise, 
     noise_step = noise_step, 
     max_pixel=max_pixel,
     use_bias=args.use_bias)
