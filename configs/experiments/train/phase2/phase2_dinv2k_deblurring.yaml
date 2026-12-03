@@ -11,6 +11,7 @@ training:
    max_noise: 0.075
    min_noise: 0.0
    noise_step: 0.01
+   bias: 0.0
 
 datasets:
   dataset_name: "DIV2K"
@@ -27,5 +28,5 @@ noise:
 
 model:
   nb: 4
-  bias: 0.0
+  
    

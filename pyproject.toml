@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plug-and-play-learned-measurement-denoiser"
+version = "0.1.0"
+description = "Plug-and-Play reconstruction with a learned measurement denoiser"
+requires-python = ">=3.10"
+
+dependencies = [
+    "torch",
+    "torchvision",
+    "deepinv",
+    "omegaconf",
+    "numpy",
+    "scipy",
+    "h5py",
+    "matplotlib",
+    "Pillow"
+]
+
+[tool.setuptools.packages.find]
+include = ["src*"]

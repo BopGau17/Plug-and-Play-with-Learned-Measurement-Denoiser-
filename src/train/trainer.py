@@ -379,9 +379,9 @@ class GaussianDRUNetTrainer(dinv.Trainer):
     
     :param max_pixel float: max pixel value for scaling noise (default 1.0)
     """
-    def __init__(self, args, max_pixel=1.0, *trainer_args, **kwargs):
+    def __init__(self, cfg, max_pixel=1.0, *trainer_args, **kwargs):
         super().__init__(*trainer_args, **kwargs)
-        self.args = args
+        self.cfg = cfg
         self.max_pixel = max_pixel
 
     def model_inference(self, y, physics=None, x=None, train=False, params=None, **kwargs):
@@ -390,7 +390,7 @@ class GaussianDRUNetTrainer(dinv.Trainer):
         """
         assert x is not None, "Ground truth 'x' is required to compute the noise level."
         
-        if hasattr(self.args, "noise_mode") and self.args.noise_mode in ["Gaussian", "Rician"] and getattr(self.args, "vary_noise", False):
+        if hasattr(self.cfg, "noise_mode") and self.cfg.noise.noise_mode in ["Gaussian", "Rician"] and getattr(self.cfg, "vary_noise", False):
             assert params is not None and "sigma" in params, "Parameter 'sigma' must be provided in 'params'."
             sigma_scalar = params["sigma"].to(y.device)
         else:
