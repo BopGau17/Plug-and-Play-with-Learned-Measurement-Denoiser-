@@ -22,14 +22,14 @@ class GSPnP(dinv.models.Denoiser):
         Default is `True`.
     """
 
-    def __init__(self, args, denoiser, alpha: float = 1.0, eps: float = .01, lip: float = .99, detach: bool = True):
+    def __init__(self, cfg, denoiser, alpha: float = 1.0, eps: float = .01, lip: float = .99, detach: bool = True):
         super().__init__()
         self.student_grad = StudentGrad(denoiser)
         self.alpha = alpha
         self.detach = detach
-        self.img_size = args.img_size
-        self.device = args.device
-        self.eig_vec = torch.randn([1,args.n_channels, args.img_size, args.img_size]).to(args.device)
+        self.img_size = cfg.datasets.img_size
+        self.device = cfg.execution.device
+        self.eig_vec = torch.randn([1,cfg.datasets.n_channels, cfg.datasets.img_size, cfg.datasets.img_size]).to(cfg.execution.device)
         self.eps = eps
         self.lip = lip
 
