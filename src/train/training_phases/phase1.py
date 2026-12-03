@@ -17,8 +17,8 @@ def run_phase1(cfg):
     weight_decay = cfg.weight_decay_p1
 
     optimizer = torch.optim.Adam(model.parameters(), lr = cfg.lr_p1, weight_decay= weight_decay) # Regularization included
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size = cfg.epoch_step_p1, gamma = cfg.gamma_p1)
-    ckpt_dir = Path(out_dir)/ cfg.operation / "ckpts"
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size = cfg.epoch_step_p1, gamma = cfg.phase1.gamma)
+    ckpt_dir = Path(out_dir)/ cfg.problem.operation / "ckpts"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     
 
@@ -45,8 +45,9 @@ def run_phase1(cfg):
     #wandb.run.finish()
 
     # save the checkpoint for the warm-up in phase 2
-    phase1_ckpt_dir = Path(out_dir) / args.operation / "ckpts.pt"
+    phase1_ckpt_dir = Path(out_dir) / cfg.problem.operation / "ckpts.pth.tar"
     torch.save(
     {"model_state_dict": model.state_dict()},
     phase1_ckpt_dir
     )
+
