@@ -1,1 +1,53 @@
-# TODO
+experiments:
+    name: table3_cdp
+    operation: "CodedDiffraction"
+    seed: 17
+    method: ["MADMM", "AF"]
+
+datasets:
+    dataset_name: "DIV2K"
+    img_size: 128
+    img_size_test: 256
+    n_channels: 3
+    n_train_images: 800
+    n_val_images: 100
+    n_test_images: 68
+    batch_size: 20
+    blur_type: "Gaussian"
+    blur_kernel_size: 25
+    blur_sigma: 1.6
+
+    J: 4
+    mask_type: "ternary"
+
+noise:
+    noise_mode: "ShotNoise"
+    gain: [10,20,30]
+
+models:
+    nb: 4
+    use_model: "p2"
+
+MPnP:
+    scale_ADMM: 0.45
+    sigma_ADMM: 0.2
+    alpha_ADMM_range: np.arange(10,25,2.5)
+
+    prior_mode: ["TV", "pretrained"]
+    num_init_ADMM: 200
+    num_it_ADMM: 15000
+    num_subit: 5
+    tol: 1e-6
+
+ADMM:   
+    denoise_init: [True, False]
+    num_init_ADMM: 200
+    num_it_AF: 15000
+    reguralized_AF: True
+    alpha_AF_range
+
+
+
+paths:
+    ckpt_root: "training_runs"
+    out_dir: "results"

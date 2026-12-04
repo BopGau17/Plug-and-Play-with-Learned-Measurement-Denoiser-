@@ -2,6 +2,7 @@ import deepinv as dinv
 import torch
 import argparse
 from pathlib import Path
+import OmegaConf
 
 # for running the training phases
 from .run_compare_MADMM import run_comparison_ADMM, run_comparison_conventional, run_comparison_IDBP, run_comparison_Rician
@@ -118,7 +119,10 @@ def parse_args():
 
 def main():
     args = parse_args()
-    set_seed(args.seed)     
+    cfg = OmegaConf.loads(args.config)
+
+    set_seed(cfg.experiments.seed)  
+
     if args.method == "MADMM":
         run_comparison_ADMM(args)
     elif args.method == "variational":

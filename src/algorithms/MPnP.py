@@ -201,7 +201,7 @@ def ADMM(args,x0, y_m, num_iter, num_subit, physics, model = None, scale = 1e-4,
 
 
 # NOTE: For Coded Diffraction, due to different data generation (complex-valued with amplitude ans phase generation), a different iteration with denoiser applied separately to each representation is provided
-def ADMM_1(args, x0, sigma1, y_m, num_iter, num_subit, physics, our_model, B,
+def ADMM_CD(args, x0, sigma1, y_m, num_iter, num_subit, physics, our_model, B,
          mode='TV', gamma=1.0, verbose=False, xt=None, alpha=None, tol=5e-6,
          regularized=False, scale=None, early_stop=False):
     r""" 
