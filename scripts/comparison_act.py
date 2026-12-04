@@ -31,12 +31,11 @@ from src.utils.Finetune import (
 
 from src.algorithms.IDBP import IDBP, Autotuned_IDBP
 from src.utils.metrics import LPIPS
-from src.data import data
 from src.models import build_models as bms
 from src.models.checkpoints import load_phase2_model, load_phase3_model
-from SRC.data.data import build_base_data, build_noise_model, build_transforms, CDC
+from src.data.data import build_base_data, build_noise_model, build_transforms, CDC
 
-from src.algorithms.MPnP import ADMM_CD
+from src.algorithms.MPnP import ADMM_CD, tune_reg_CD, test_CD
 from src.algorithms.AmplitudeFlow import tune_WF, test_WF
 from src.utils.Finetune import sub_find_best_sigma
 from src.data.data import DenoisedMeasurementDataset
@@ -811,7 +810,7 @@ def compare_AF(args):
 
     if regularized:
         alpha_range = np.arange(*args.alpha_AF_range)
-        best_params = AF_CD.tune_WF(args, val_dataset, B, num_it, num_init, tol=1e-6, alpha_range=alpha_range, verbose=False)
+        best_params = tune_WF(args, val_dataset, B, num_it, num_init, tol=1e-6, alpha_range=alpha_range, verbose=False)
     
     
     if args.denoise_init:
@@ -839,7 +838,7 @@ def compare_AF(args):
         test_dataset=blocks["test_dataset"]
 
     save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{args.gain:.2f}" / "AF").resolve()
-    results = AF_CD.test_WF(args, test_dataset, num_it, num_init, args.tol_AF, B, save_dir_results, verbose =False, regularized=regularized, alpha=best_params['alpha'])
+    results = test_WF(args, test_dataset, num_it, num_init, args.tol_AF, B, save_dir_results, verbose =False, regularized=regularized, alpha=best_params['alpha'])
 
 
 

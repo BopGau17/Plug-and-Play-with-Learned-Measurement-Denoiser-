@@ -21,7 +21,7 @@ def load_phase2_model(cfg, ckpt_path):
 
     state = torch.load(
     ckpt_file,
-    map_location=args.device,
+    map_location=cfg.execution.device,
     weights_only=True)
 
     return state

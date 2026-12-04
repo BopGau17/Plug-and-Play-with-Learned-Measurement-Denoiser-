@@ -124,3 +124,134 @@ def Poisson_ADMM(args, x0, y, num_iter, num_subit, physics, bkg = 1e-8, sigma=No
         return x, error
     else:
         return x
+
+def tune_reg_CD(args, alpha_range, num_it, num_subit, scale_range, sigma_range, val_dataset, physics,B, our_model, regularized=False):
+  # Tune with best SNR
+  best_PSNR = -99
+  best_time = -999
+
+  best_alpha = -10
+  best_scale = -1
+  best_sigma = -1
+
+  for alpha in alpha_range:
+    for sigma in sigma_range:
+      for scale in scale_range:
+        PSNR_b = []
+        time_b = []
+        print(f"Testing alpha {alpha:.2f} and scale {scale:.2f} and sigma {sigma:.2f}")
+        for item in val_dataset:
+
+          xb, yb = item[0], item[1]
+          xb = xb.unsqueeze(0).to(args.device)
+          #print(xb.size())
+          yb = yb.unsqueeze(0).to(args.device)
+          #print(yb.size())
+
+          x0b = spectral_init(args, yb, B, num_iter = 200)
+          #print(x0b.size())
+
+          t_start = time.perf_counter()
+          rec_b, constr_er, rel_error, error = ADMM_1(args, x0=x0b, y_m=yb, num_iter=num_it, our_model=our_model,
+                                                                num_subit=num_subit, mode = 'TV', scale = scale, physics = physics, sigma1 = sigma, B=B,
+                                                    verbose = False,xt = xb, regularized = regularized, alpha = alpha, early_stop=True, tol = 1e-6)
+          t_end = time.perf_counter()
+          time_b.append(t_end - t_start)
+          PSNR_b.append(p_loss(rec_b.abs().unsqueeze(0), xb.abs().unsqueeze(0)).item())
+
+        PSNR_b = torch.tensor(PSNR_b)
+        time_b = torch.tensor(time_b)
+        mean_PSNR = PSNR_b.mean()
+        mean_time = time_b.mean()
+        std_PSNR = PSNR_b.std()
+        print(f"alpha: {alpha:.2f}, scale {scale:.2f} and sigma {sigma:.2f} has PSNR: {mean_PSNR:.3f} +- {std_PSNR:.3f}")
+
+        if mean_PSNR > best_PSNR:
+          best_PSNR = mean_PSNR
+          best_alpha = alpha
+          best_scale = scale
+          best_sigma = sigma
+          best_time = mean_time
+
+  print(f"best alpha: {best_alpha:.2f}, best scale {best_scale:.2f} and best sigma {best_sigma:.2f} with best time: {best_time:.2f} ")
+  return {"alpha": best_alpha,
+          "scale": best_scale,
+          "sigma": best_sigma,
+          "time": best_time}
+
+def test_CD(args, dataset, numit, num_subit, num_init, scale, sigma1, alpha, tol, physics, B, our_model, save_dir, plot_results=False, regularized=False):
+  PSNRs = []
+  SNRs = []
+  PSNRs_p = []
+  total = len(dataset)
+
+  # Diagnostics
+  constr_errors = torch.zeros(len(dataset), numit+1)
+  rel_errors = torch.zeros(len(dataset), numit+1)
+
+  if save_dir is not None:
+      save_dir.mkdir(parents=True, exist_ok=True)
+
+  for i, item in enumerate(dataset):
+    x_b, y_b = item[0], item[1]
+    x_b = x_b.unsqueeze(0).to(args.device)
+    y_b = y_b.unsqueeze(0).to(args.device)
+
+    # First run initialization
+    x0_b = spectral_init(args, y=y_b, B=B, num_iter=num_init)
+
+    # Progress bar
+    filled = int(40 * i / total)
+    bar = "█" * filled + "░" * (40 - filled)
+    print(f"\r[{bar}] {i}/{total}", end="", flush=True)
+
+    # The actual iteration
+    rec, constr_er, rel_error, error = ADMM_1(args, x0=x0_b, sigma1=sigma1, y_m=y_b, num_iter=numit, num_subit=num_subit,
+                                              physics=physics, our_model=our_model, B=B, # keep for initialization / measurement-side utilities
+                                              mode='TV', gamma=1.0, verbose=True, xt=x_b, alpha=alpha, tol=tol,
+                                              regularized=regularized, scale=scale, early_stop=True)
+
+    rec_corrected = p_loss_phase._align_global_phase(rec, x_b)
+
+    psnr_batch = p_loss(rec.abs().unsqueeze(0), x_b.abs().unsqueeze(0)).item()
+    snr_batch = s_loss(rec_corrected.unsqueeze(0).abs(), x_b.unsqueeze(0).abs()).item()
+    psnr_phase_batch = p_loss_phase(rec.unsqueeze(0), x_b.unsqueeze(0)).item()
+    
+    constr_errors[i,:] = torch.as_tensor(constr_er, dtype=constr_errors.dtype)
+    rel_errors[i,:] = torch.as_tensor(rel_error, dtype=rel_errors.dtype)
+
+    #if i == (len(dataset) - 1):
+    if plot_results:
+        dinv.utils.plot([x_b, x0_b, rec],
+                ['Groundtruth','Initialization','Reconstruction'],
+                subtitles = ["SSIM & PSNR:"] + [f"{s_loss(x0_b.unsqueeze(0), x_b.unsqueeze(0)).item():.3f} & {p_loss(x0_b.abs().unsqueeze(0), x_b.abs().unsqueeze(0)).item():.3f} dB "] + [f"{s_loss(rec.unsqueeze(0), x_b.unsqueeze(0)).item():.3f} & {p_loss(rec.abs().unsqueeze(0), x_b.abs().unsqueeze(0)).item():.3f} dB"],
+                figsize= (8,8))
+
+    PSNRs.append(psnr_batch)
+    SNRs.append(snr_batch)
+    PSNRs_p.append(psnr_phase_batch)
+
+    if save_dir is not None:
+      torch.save(rec, save_dir  / f"recon_{i:03d}.pt")
+      torch.save(rel_errors, save_dir/"rel_errors.pt")
+      torch.save(constr_errors, save_dir/"constr_errors.pt")
+
+
+  PSNRs = torch.tensor(PSNRs)
+  SNRs = torch.tensor(SNRs)
+  PSNRs_p = torch.tensor(PSNRs_p)
+
+  # Calculate the mean and std of each metric(s)
+  mean_PSNR = PSNRs.mean()
+  std_PSNR = PSNRs.std()
+  mean_PSNR_p = PSNRs_p.mean()
+  std_PSNR_p = PSNRs_p.std()
+  mean_SNR = SNRs.mean()
+  std_SNR = SNRs.std()
+
+  print(f"PSNR_a: {mean_PSNR:.3f} +- {std_PSNR:.3f} dB | PSNR_p: {mean_PSNR_p:.3f} +- {std_PSNR_p:.3f} dB  | SNR {mean_SNR:.3f} +- {std_SNR:.3f}")
+  return {"PSNRs": PSNRs,
+          "PSNRs_p": PSNRs_p,
+          "SNRs": SNRs,
+          "Constraints": constr_errors,
+          "Relative error": rel_errors}

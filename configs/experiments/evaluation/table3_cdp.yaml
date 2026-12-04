@@ -44,7 +44,7 @@ ADMM:
     num_init_ADMM: 200
     num_it_AF: 15000
     reguralized_AF: True
-    alpha_AF_range
+    alpha_AF_range: np.arange(2e-2,6e-2,1e-2)
 
 
 
