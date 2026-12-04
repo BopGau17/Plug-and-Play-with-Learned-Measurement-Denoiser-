@@ -47,6 +47,9 @@ noise:
 model:
   nb: 4
   use_model: "p2"
+  # If test with model trained from the 3rd phase, set 
+  # use_model: "p3"
+  # mu_p3: 1e-3 or 1e-4 
 
 MPnP:
   scale1_range: [0.1, 0.3, 0.05]

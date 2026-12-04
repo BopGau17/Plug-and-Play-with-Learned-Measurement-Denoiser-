@@ -17,14 +17,30 @@ import copy
 from scipy.optimize import brentq
 import h5py
 import math
+from collections.abc import Sequence
 
 from src.utils.GaussianBlurGenerator import GaussianBlurGenerator
-from src.utils.Noise import ShortNoise
+from src.utils.Noise import ShotNoise
 from src.utils.Subsample_CT import Subsampling
 
 
 def _as_path(value):
+    r"""
+    Normalize a configured filesystem path.
+    """
+    if value is None or str(value).strip() == "":
+        raise ValueError("A data/output path is missing. Set it in the YAML paths section.")
     return Path(value).expanduser().resolve()
+
+
+def _training_bias(cfg):
+    r"""
+    Read the measurement bias, falling back to the legacy model setting.
+    """
+    value = _get_optional(cfg, "training", "bias", None)
+    if value is None:
+        value = _get_optional(cfg, "model", "bias", 0.0)
+    return float(value)
 
 
 def _get_optional(cfg, section, key, default=None):
@@ -35,9 +51,9 @@ def _get_optional(cfg, section, key, default=None):
 
 
 def _require_scalar(value, name):
-    if isinstance(value, (list, tuple, np.ndarray)):
+    if isinstance(value, (Sequence, np.ndarray)) and not isinstance(value, (str, bytes)):
         raise ValueError(
-            f"{name} must be a single value when constructing a noise model. "
+            f"{name} must be a single value when constructing a noise model; "
         )
     return value
 
@@ -229,8 +245,13 @@ class ResidualDataset(dinv.datasets.HDF5Dataset):
         self.physics = physics
         self.device = torch.device("cpu")
         self.physics = deepcopy(physics).to(self.device)
-        self.max_noise = cfg.training.max_noise
-        self.min_noise = cfg.training.min_noise
+        self.max_noise = float(cfg.training.max_noise)
+        self.min_noise = float(cfg.training.min_noise)
+        if self.min_noise < 0 or self.max_noise < self.min_noise:
+            raise ValueError(
+                "training.min_noise and training.max_noise must satisfy "
+                "0 <= min_noise <= max_noise."
+            )
         self.operation = cfg.experiments.operation
 
     def __getitem__(self, idx):
@@ -323,9 +344,11 @@ def build_noise_model(cfg):
    elif cfg.noise.noise_mode == "Rician":
         sigma = _require_scalar(cfg.noise.sigma, "noise.sigma")
         noise_model = dinv.physics.RicianNoise(sigma=sigma)
-   elif cfg.noise.noise_mode == "ShortNoise":
+   elif cfg.noise.noise_mode in {"ShotNoise", "ShortNoise"}:
+        # ShotNoise is the class name used by this repository. Keep
+        # ShortNoise as an alias for older experiment YAML files.
         alpha = _require_scalar(cfg.noise.gain, "noise.gain")
-        noise_model = ShortNoise(alpha=alpha)
+        noise_model = ShotNoise(alpha=alpha)
    else:
         raise ValueError("Under construction")
    return noise_model
@@ -343,11 +366,21 @@ def build_kernel(cfg):
             kernel_torch = load_degradation("Levin09.npy", _as_path(cfg.paths.base_dir) / "degradations" / "kernels", index=cfg.datasets.blur_kernel_idx)
             kernel_torch = kernel_torch.unsqueeze(0).unsqueeze(0).float()
         elif cfg.datasets.blur_type == "uniform_blur":
-            kernel_size = cfg.datasets.blur_kernel_size
-            kernel_torch = torch.ones((cfg.datasets.n_channels, kernel_size, kernel_size), device=cfg.execution.device)
+            kernel_size = _get_optional(cfg, "training", "blur_kernel_size", None)
+            if kernel_size is None:
+                kernel_size = cfg.datasets.blur_kernel_size
+            kernel_torch = torch.ones(
+                (cfg.datasets.n_channels, kernel_size, kernel_size),
+                device=cfg.execution.device,
+            )
         elif cfg.datasets.blur_type == "preload":
             kernel_torch = load_degradation("kernels_12.npy", _as_path(cfg.paths.base_dir) / "degradations" / "kernels", index=cfg.datasets.blur_kernel_idx)
             kernel_torch = kernel_torch.unsqueeze(0).unsqueeze(0).float()    
+        else:
+            raise ValueError(
+                f"Unsupported blur_type={cfg.datasets.blur_type!r} for "
+                f"operation={cfg.experiments.operation!r}."
+            )
     else:
        kernel_torch = None
 
@@ -573,12 +606,10 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
             noise_param = cfg.noise.gain
         elif cfg.noise.noise_mode == "Gaussian":
             noise_param = cfg.noise.sigma
-        elif cfg.noise.noise_mode == "ShortNoise":
+        elif cfg.noise.noise_mode in {"ShotNoise", "ShortNoise"}:
             noise_param = cfg.noise.gain
         elif cfg.noise.noise_mode == "Rician":
             noise_param = cfg.noise.sigma
-        elif cfg.noise.noise_mode == "ShortNoise":
-            noise_param = cfg.noise.gain
         else:
             noise_param = 0.0  # Default value for other noise modes
     else:
@@ -665,6 +696,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
             print(f"Job {cfg.experiments.operation} is waiting for evaluation dataset generation to complete...")
             while eval_lock_dir.exists() or not eval_dataset_path.exists():
                 time.sleep(5)
+    bias = _training_bias(cfg)
     if apply_A:
         def apply_physics_A(img):
             img = img.to("cpu")
@@ -674,7 +706,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
 
             if output.ndim == 4:
                 output = output.squeeze(0)
-            return output + cfg.training.bias # Move tensor to device
+            return output + bias # Move tensor to device
     
         def apply_physics_A_val(img):
             img = img.to("cpu")
@@ -685,7 +717,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
             if output.ndim == 4:
                 output = output.squeeze(0)
 
-            return output + cfg.training.bias # Move tensor to device
+            return output + bias # Move tensor to device
         
         transforms_mid_train = transforms.Compose([apply_physics_A])
         transforms_mid_eval = transforms.Compose([apply_physics_A_val])
@@ -696,7 +728,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     def make_ds(path, split, physics_cpu):
         base = dinv.datasets.HDF5Dataset(path=path, split=split, transform=None,
                                      load_physics_generator_params=load_physics_generator_params)
-        return ApplyAToX(base, physics_cpu, cfg.training.bias) if apply_A else base
+        return ApplyAToX(base, physics_cpu, bias) if apply_A else base
 
     if phase == "phase1":
         train_dataset = ResidualDataset(path=train_dataset_path,cfg=cfg,physics=physics_train, split = "train")

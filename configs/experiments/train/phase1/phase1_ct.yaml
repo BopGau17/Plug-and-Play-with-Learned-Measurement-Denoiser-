@@ -6,6 +6,12 @@ experiments:
 training:
    phase: phase1
    epoch_p1: 200
+   min_noise: 0.0
+   max_noise: 0.075
+   noise_step: 0.01
+   bias: 0.0
+   batch_size: 20
+   num_workers: 0
 
 datasets:
   dataset_name: "DIV2K"

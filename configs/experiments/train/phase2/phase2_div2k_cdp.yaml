@@ -11,6 +11,10 @@ training:
    max_noise: 0.075
    min_noise: 0.0
    noise_step: 0.01
+   bias: 0.0
+   use_bias: false
+   warmup_phase1: false
+   warmup_phase2: false
 
 datasets:
   dataset_name: "DIV2K"
