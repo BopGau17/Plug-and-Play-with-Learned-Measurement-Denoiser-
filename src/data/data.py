@@ -460,7 +460,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     physics_train = get_physics_by_task(cfg, noise_model, kernel_torch_train, train=True)
     physics_eval = get_physics_by_task(cfg, noise_model, kernel_torch_eval, train=False)
 
-    if cfg.vary_noise:
+    if cfg.noise.vary_noise:
         load_physics_generator_params = True
     else:
         load_physics_generator_params = False
@@ -473,11 +473,11 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     physics_eval_cpu  = get_physics_by_task(cpu_args, noise_model, kernel_torch_cpu, train=False)
 
     physics_genarator = None #Init
-    if cfg.vary_noise:
+    if cfg.noise.vary_noise:
         if cfg.noise.noise_mode == "Poisson":
-            physics_genarator = dinv.physics.generator.GainGenerator(gain_min=cfg.noise_gen_min, gain_max=cfg.noise_gen_max, device=cfg.execution.device)
+            physics_genarator = dinv.physics.generator.GainGenerator(gain_min=cfg.noise.noise_gen_min, gain_max=cfg.noise.noise_gen_max, device=cfg.execution.device)
         elif cfg.noise.noise_mode == "Gaussian" or cfg.noise.noise_mode == "Rician":
-            physics_genarator = dinv.physics.generator.SigmaGenerator(sigma_min=cfg.noise_gen_min, sigma_max=cfg.noise_gen_max, device=cfg.device)
+            physics_genarator = dinv.physics.generator.SigmaGenerator(sigma_min=cfg.noise.noise_gen_min, sigma_max=cfg.noise.noise_gen_max, device=cfg.device)
         
     if physics_genarator is None:
         if cfg.noise.noise_mode == "Poisson":
@@ -498,11 +498,11 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
 
     if save_dir is None:
         if cfg.experiments.operation == "Deblurring":
-            measurement_dir = (cfg.paths.base_dir / "measurements" / cfg.experiments.operation / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.blur_type}").resolve()
+            measurement_dir = (cfg.paths.base_dir / "measurements" / cfg.experiments.operation / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.datasets.blur_type}").resolve()
         elif cfg.experiments.operation == "Superresolution":
-            measurement_dir = (cfg.paths.base_dir / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" /f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.factor}").resolve()
+            measurement_dir = (cfg.paths.base_dir / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" /f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.datasets.factor}").resolve()
         elif cfg.experiments.operation == "CT":
-            measurement_dir = (cfg.paths.base_dir / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.num_subsample}").resolve()
+            measurement_dir = (cfg.paths.base_dir / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.datasets.num_subsample}").resolve()
         else:
             measurement_dir = (cfg.paths.base_dir / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}").resolve()
     else:

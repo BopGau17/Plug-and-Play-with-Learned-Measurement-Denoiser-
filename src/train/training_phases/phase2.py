@@ -7,7 +7,7 @@ from pathlib import Path
 from src.utils.gen_utils import make_output_dir, save_json
 from src.data.data import build_base_data, build_data_measurement, compute_noise_range
 from src.models.build_models import build_final_model
-from src,train.trainer import Trainer_p2
+from src.train.trainer import Trainer_p2
 
 def run_phase2(cfg):
     out_dir = make_output_dir(cfg.paths.out_dir, "phase2")

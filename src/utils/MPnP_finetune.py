@@ -1,17 +1,15 @@
-from algo.PnP_ADMM import ADMM
-from compare.sub_optim import sub_optim
 import deepinv as dinv
 import torch as torch
 
-from utils.LPIPS import LPIPS
+from src.utils.metrics import LPIPS
+from src.algorithms.MPnP import ADMM
 
 p_loss = dinv.metric.PSNR()
 ssim = dinv.metric.SSIM()
-#lpips = LPIPS(net_type='alex', device= args.device)  # LPIPS metric, using AlexNet as the backbone
 
 
 # For the measurement denoiser only
-def find_best_param_1(args, val_dataloader, physics, scale1_range, sigma1_range, our_model):
+def find_best_param_1(cfg, val_dataloader, physics, scale1_range, sigma1_range, our_model):
     r"""
         Simultaneously fine-tuning both parameters of the measurement denoiser.
     """
@@ -30,12 +28,12 @@ def find_best_param_1(args, val_dataloader, physics, scale1_range, sigma1_range,
             current_ssim = 0.
             for batch_idx, batch in enumerate(val_dataloader):
                 x_batch, y_batch = batch
-                x_batch = x_batch.to(args.device)
-                y_batch = y_batch.to(args.device)
-                x0 = sub_optim(args, y_batch, physics, prior_init=args.tune_prior_init, max_iter=100, alpha=args.alpha_init)
-            
-                rec, constraint_err, construction_error, error_meas = ADMM(args, x0=x0, y_m=y_batch, num_iter=args.num_iter, 
-                                                                num_subit=args.num_subit, scale = scale1, sigma1 = sigma1, physics = physics, model=our_model,
+                x_batch = x_batch.to(cfg.execution.device)
+                y_batch = y_batch.to(cfg.execution.device)
+
+                x0 = physics.A_adjoint(y_batch)
+                rec, constraint_err, construction_error, error_meas = ADMM(cfg, x0=x0, y_m=y_batch, num_iter=cfg.num_iter, 
+                                                                num_subit=cfg.num_subit, scale = scale1, sigma1 = sigma1, physics = physics, model=our_model,
                                                                 verbose = False,xt = x_batch, regularized = False)
                 current_psnr += p_loss(x_batch, rec).item() 
                 current_ssim += ssim(x_batch, rec).item()
@@ -44,7 +42,7 @@ def find_best_param_1(args, val_dataloader, physics, scale1_range, sigma1_range,
             mean_psnr = current_psnr / len(val_dataloader.dataset)
             mean_ssim = current_ssim / len(val_dataloader.dataset)
 
-            if mean_psnr > best_psnr and mean_ssim > best_ssim:
+            if mean_psnr > best_psnr:
                 best_psnr = mean_psnr
                 best_ssim = mean_ssim
                 best_scale1 = scale1
@@ -55,11 +53,11 @@ def find_best_param_1(args, val_dataloader, physics, scale1_range, sigma1_range,
 
 import torch
 
-def find_best_param_alpha(args, val_dataloader, scale1_range, sigma1_range, physics, alpha_range, our_model):
+def find_best_param_alpha(cfg, val_dataloader, scale1_range, sigma1_range, physics, alpha_range, our_model):
     r"""
         Fixed version: properly evaluates and tracks the best parameters inside the alpha loop.
     """
-    lpips = LPIPS(net_type='alex', device=args.device)
+    lpips = LPIPS(net_type='alex', device=cfg.execution.device)
     best_psnr = -99
     best_ssim = -1
     best_lpips = -1
@@ -78,24 +76,23 @@ def find_best_param_alpha(args, val_dataloader, scale1_range, sigma1_range, phys
                 
                 for batch_idx, batch in enumerate(val_dataloader):
                     x_batch, y_batch = batch
-                    x_batch = x_batch.to(args.device)
-                    y_batch = y_batch.to(args.device)  
+                    x_batch = x_batch.to(cfg.execution.device)
+                    y_batch = y_batch.to(cfg.execution.device)  
 
-                    x0 = sub_optim(args, y_batch, physics=physics, prior_init=args.tune_prior_init, max_iter=1000, alpha=args.alpha_init)
-
+                    x0 = physics.A_adjoint(y_batch)
                     rec_batch, constr_err_batch, error_batch, psnr_batch = ADMM(
-                        args, x0=x0, y_m=y_batch, num_iter=args.num_iter,
-                        num_subit=args.num_subit, scale=scale1, sigma1=sigma1, 
+                        cfg, x0=x0, y_m=y_batch, num_iter=cfg.num_iter,
+                        num_subit=cfg.num_subit, scale=scale1, sigma1=sigma1, 
                         physics=physics, model=our_model, verbose=False, 
-                        xt=x_batch, prior_mode=args.prior_mode, alpha=alpha, 
+                        xt=x_batch, prior_mode=cfg.optim.prior_mode, alpha=alpha, 
                         regularized=True, denoiser=None
                     )
                     current_psnr += p_loss(rec_batch, x_batch).item() 
                     current_ssim += ssim(rec_batch, x_batch).item()
 
-                    if args.n_channels == 1:
-                        rec_rep = rec_batch.repeat(1, 3, 1, 1).to(args.device)
-                        x_batch_rep = x_batch.repeat(1, 3, 1, 1).to(args.device)
+                    if cfg.n_channels == 1:
+                        rec_rep = rec_batch.repeat(1, 3, 1, 1).to(cfg.execution.device)
+                        x_batch_rep = x_batch.repeat(1, 3, 1, 1).to(cfg.execution.device)
                     else:
                         rec_rep = rec_batch
                         x_batch_rep = x_batch
@@ -142,7 +139,7 @@ import torch
 
 
 def find_best_param_2(
-    args,
+    cfg,
     num_iter,
     num_subit,
     val_dataloader,
@@ -154,7 +151,7 @@ def find_best_param_2(
     denoiser,
     our_model,
 ):
-  lpips = LPIPS(net_type="alex", device=args.device)
+  lpips = LPIPS(net_type="alex", device=cfg.execution.device)
   best_psnr = -float("inf")
   best_ssim = -1
   best_lpips = -1
@@ -183,26 +180,18 @@ def find_best_param_2(
 
             for batch_idx, batch in enumerate(val_dataloader):
               x_batch, y_batch = batch
-              x_batch = x_batch.to(args.device)
-              y_batch = y_batch.to(args.device)
+              x_batch = x_batch.to(cfg.execution.device)
+              y_batch = y_batch.to(cfg.execution.device)
               batch_size = x_batch.size(0)
               num_samples += batch_size
 
-              x0 = sub_optim(
-                  args,
-                  y_batch,
-                  physics,
-                  prior_init=args.tune_prior_init,
-                  max_iter=100,
-                  alpha=args.alpha_init,
-              )
-
+              x0 = physics.A_adjoint(y_batch)
               rec, constraint_err, construction_error, error_meas = ADMM(
-                  args,
+                  cfg,
                   x0=x0,
                   y_m=y_batch,
-                  num_iter=args.num_iter,
-                  num_subit=args.num_subit,
+                  num_iter=cfg.num_iter,
+                  num_subit=cfg.num_subit,
                   prior_mode="pretrained",
                   scale=scale1,
                   sigma1=sigma1,
@@ -220,9 +209,9 @@ def find_best_param_2(
               current_psnr += p_loss(x_batch, rec).item() * batch_size
               current_ssim += ssim(x_batch, rec).item() * batch_size
 
-              if args.n_channels == 1:
-                rec_rep = rec.repeat(1, 3, 1, 1).to(args.device)
-                x_batch_rep = x_batch.repeat(1, 3, 1, 1).to(args.device)
+              if cfg.n_channels == 1:
+                rec_rep = rec.repeat(1, 3, 1, 1).to(cfg.execution.device)
+                x_batch_rep = x_batch.repeat(1, 3, 1, 1).to(cfg.execution.device)
               else:
                 rec_rep = rec
                 x_batch_rep = x_batch

@@ -6,7 +6,7 @@ class LPIPS(dinv.metric.LPIPS):
     This is a helper metric that calculate the LPIPS score for gray-scaled images by replicating it into three (identical) channels. Current backbones of LPIPS are only trained for color images (3 channels)
   """
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+      super().__init__(*args, **kwargs)
     
     def forward(self, x_net, x, **kwargs):
         # Ensure the inputs are clamped in the valid range [0, 1]

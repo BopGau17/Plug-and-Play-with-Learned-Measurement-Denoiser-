@@ -4,14 +4,34 @@ import numpy as np
 from deepinv.models.utils import get_weights_url, load_state_dict_from_url
 from pathlib import Path
 
-from algo.PnP_ADMM import ADMM
-from algo.Rician import RicianTV, find_best_param_rician, best_alpha_eval
-from compare.comparision import comparison_init, comparision_init_Poisson
-from utils.find_best_params_admm import find_best_param_1, find_best_param_2, find_best_param_alpha
-from utils.find_best_params import find_best_parameter_lambd, find_best_parameter_noise, best_model_eval_lamb, best_model_eval_noise, find_best_delta, find_best_epsilon, find_best_parameter_noise_BPnP, best_model_eval_noise_BPnP, sub_find_best_sigma
-from models.IDBP import IDBP, Autotuned_IDBP
-from data import data
-from . import build_models as bms
+from src.algorithms.MPnP import ADMM
+from src.algorithms.RicianTV import (
+    RicianTV, 
+    find_best_param_rician,
+    best_alpha_eval)
+from src.algorithms.ADMM import Poisson_ADMM
+
+from src.utils.MPnP_finetune import (
+    find_best_param_1,
+    find_best_param_2,
+    find_best_param_alpha)
+
+from src.utils.Finetune import (
+    find_best_parameter_lambd,
+    find_best_parameter_noise,
+    best_model_eval_lamb,
+    best_model_eval_noise,
+    find_best_delta,
+    find_best_epsilon, 
+    find_best_parameter_noise_BPnP,
+    best_model_eval_noise_BPnP,
+    sub_find_best_sigma)
+
+from src.algorithms.IDBP import IDBP, Autotuned_IDBP
+from src.utils.metrics import LPIPS
+from src.data import data
+from src.models import build_models as bms
+from src.models.checkpoints import load_phase2_model, load_phase3_model
 
 
 p_loss = dinv.metric.PSNR(reduction=None)
@@ -69,10 +89,6 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
                                                                 verbose = False,xt = xt_batch, regularized = regularized, denoiser = denoiser)
             ssim_batch = ssim(rec_batch, xt_batch).item()
             psnr_batch = p_loss(rec_batch, xt_batch).item()
-            #if batch_idx % 10 == 0 or batch_idx == len(test_dataloader.dataset) - 1:
-            #    print(f"----- currently at {batch_idx}-th image of initialization mode {args.init_mode} -----")
-            #total_psnr += psnr_batch.item()
-            #total_ssim += ssim_batch
 
            
             if args.n_channels == 1:
@@ -88,7 +104,7 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
 
             lpips_batch = lpips(x_batch_rep, rec_rep).item()
             total_lpips += lpips_batch
-            all_lpips.append(lpips_batch)
+
             no_learnings_lpips.append(lpips(x_batch_rep, no_learnings_batch_rep).item())
 
             save_path = SAVE_DIR / f"recon_{batch_idx:04d}.pt"
@@ -318,10 +334,6 @@ def run_comparison_ADMM(args):
 
     # Building data block
     kernel = data.build_kernel(args)
-    #noise_model = data.build_noise_model(args)
-    #physics = data.get_physics_by_task(args, noise_model, kernel_torch=kernel)
-    #train_transform, test_transform = data.build_transforms(args)
-    #train_dataset, test_dataset, val_dataset = data.build_base_data(args, train_transform, test_transform)
 
     #n_split = [args.n_train_images, args.n_val_images, args.n_test_images]
     noise_param = args.sigma if args.noise_mode in ["Gaussian", "Rician"] else args.gain if args.noise_mode == "Poisson" else args.N0
@@ -352,6 +364,7 @@ def run_comparison_ADMM(args):
         / "ckpts"
     )
 
+
     elif args.use_model == "p2":
     # Load the best checkpoint from phase 2
         ckpt_root = (
@@ -362,23 +375,10 @@ def run_comparison_ADMM(args):
         / args.operation
         / "ckpts"
     )
+    state = load_phase2_model(args, ckpt_root)
 
     else:
         raise ValueError(f"Unknown model selection: {args.use_model}")
-
-    # First check the expected direct checkpoint location
-    best_ckpts = list(ckpt_root.glob("ckp_best.pth.tar"))
-
-# Also support the nested structure used by some trainers
-    if not best_ckpts:
-        best_ckpts = list(ckpt_root.glob("*/ckp_best.pth.tar"))
-
-    if not best_ckpts:
-        raise FileNotFoundError(
-        f"No ckp_best.pth.tar found under {ckpt_root}"
-    )
-
-    ckpt_file = max(best_ckpts, key=lambda p: p.stat().st_mtime)
 
     print(f"Loading checkpoint: {ckpt_file}", flush=True)
 
@@ -427,7 +427,7 @@ def run_comparison_ADMM(args):
         save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" /  f"Method_MADMM_{args.prior_mode}").resolve()
 
 
-    results = comparison_init(args, alpha=best_alpha, scale1=best_scale1, sigma1 = best_sigma1, scale2=best_scale2, sigma2=best_sigma2,
+    results = comparison(args, alpha=best_alpha, scale1=best_scale1, sigma1 = best_sigma1, scale2=best_scale2, sigma2=best_sigma2,
                                test_dataloader=data_dict['test_dataloader'], physics=data_dict['physics_eval'], save_dir=save_dir_results,model=our_model,
                                 regularized=True, plot_results=False, x0_compare=False, example_dataloader=data_dict['example_dataloader'], denoiser = denoiser)
     
@@ -526,7 +526,7 @@ def run_comparison_IDBP(args):
     # Building data block
     kernel = data.build_kernel(args)
     n_split = [args.n_train_images, args.n_val_images, args.n_test_images]
-    noise_param = args.sigma if args.noise_mode == ["Gaussian", "Rician"] else args.gain if args.noise_mode == "Poisson" else args.N0
+    noise_param = args.sigma if args.noise_mode in ["Gaussian", "Rician"] else args.gain if args.noise_mode == "Poisson" else args.N0
     #save_dir_data = (args.base_dir / "measurements" / args.operation / "IDBP" / f"{args.noise_mode}_noise" / f"{noise_param:.2f}").resolve() 
     if args.operation == "Deblurring":
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}" / args.method).resolve()
