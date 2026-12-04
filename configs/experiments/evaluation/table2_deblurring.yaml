@@ -1,56 +1,96 @@
+
 experiments:
-    name: table2_deblurring
-    operation: "Deblurring"
-    seed: 17
-    method: ["MADMM", "IDBP", "Conventional"]
+  name: table2_deblurring
+  operation: "Deblurring"
+  seed: 17
 
-datasets:
-    dataset_name: "DIV2K"
-    img_size: 128
-    img_size_test: 256
-    n_channels: 3
-    n_train_images: 800
-    n_val_images: 100
-    n_test_images: 68
-    batch_size: 20
-    blur_type: "Gaussian"
-    blur_kernel_size: 25
-    blur_sigma: 1.6
+  methods:
+    - "MADMM"
+    - "IDBP"
+    - "Conventional"
 
-noise:
-    noise_mode: "Poisson"
-    gain: [10,40,80]
-
-models:
-    nb: 4
-    warmup_phase2: [True, False]
-    mu_p3: [1e-4, 1e-3]
-
-MPnP:
-    scale1_range: np.arange(1e-1, 3e-1, 5e-2)
-    sigma1_range: np.arange(0.1, 0.175, 0.025)
-    scale2_range: np.arange(1e-1, 2e-1, 0.025)
-    sigma2_range: np.arange(0.025, 0.065, 0.01)
-    alpha_range: np.arange(1e-4, 1e-3, 1e-4)
-
-    prior_mode: ["TV", "pretrained"]
-    num_iter: 1500
-    num_subit: 5
-    tol: 1e-6
-
-ADMM:   
-    denoise_init: [True, False]
-    iteration_type: "ADMM"
-    fidelity_mode: ["L2", "Poisson"]
-    conv_prior_mode: ["TV", "pretrained"]
-    pretrained_type: "PnP"
-    conv_max_iter: 1500
-
-    conv_max_iter_ft: 300
-    stepsize_range: np.arange(0.05, 0.5, 0.05)
-    lambda_range: np.arange(0.01, 0.1, 0.01)
-    noise_lvl_range: np.arange(0.04, 0.85, 0.01)
+execution:
+  device: "cuda"
 
 paths:
-    ckpt_root: "training_runs"
-    out_dir: "results"
+  base_dir: "./data"
+  ckpt_root: "./training_runs"
+  out_dir: "./results"
+
+datasets:
+  dataset_name: "DIV2K"
+  img_size: 128
+  img_size_test: 256
+  n_channels: 3
+
+  n_train_images: 800
+  n_val_images: 100
+  n_test_images: 68
+
+  base_dir: ${paths.base_dir}
+  blur_type: "gaussian_blur"
+
+training:
+  batch_size: 20
+  num_workers: 0
+  bias: 0.0
+  blur_kernel_size: 25
+  blur_sigma: 1.6
+
+noise:
+  noise_mode: "Poisson"
+  gain:
+    - 10
+    - 40
+    - 80
+
+model:
+  nb: 4
+  use_model: "p2"
+
+MPnP:
+  scale1_range: [0.1, 0.3, 0.05]
+  sigma1_range: [0.1, 0.175, 0.025]
+  scale2_range: [0.1, 0.2, 0.025]
+  sigma2_range: [0.025, 0.065, 0.01]
+  alpha_range: [0.0001, 0.001, 0.0001]
+
+  prior_mode:
+    - "TV"
+    - "pretrained"
+
+  num_iter: 1500
+  num_subit: 5
+  tol: 1.0e-6
+
+Conventional:
+  denoised_init:
+    - true
+    - false
+
+  iteration_type: "ADMM"
+
+  fidelity_mode:
+    - "L2"
+    - "Poisson"
+
+  conv_prior_mode:
+    - "TV"
+    - "pretrained"
+
+  pretrained_type: "PnP"
+
+  conv_max_iter: 1500
+  conv_max_iter_ft: 300
+
+  stepsize_range: [0.05, 0.5, 0.05]
+  lambda_range: [0.01, 0.1, 0.01]
+  noise_lvl_range: [0.04, 0.85, 0.01]
+
+IDBP:
+  idbp_max_iter: 500
+  idbp_max_iter_ft: 100
+  idbp_delta_step: 1.0
+
+  delta_range: [0.05, 0.5, 0.05]
+  epsilon_range: [0.01, 0.1, 0.01]
