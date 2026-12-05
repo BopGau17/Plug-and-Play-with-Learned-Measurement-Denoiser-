@@ -1,6 +1,7 @@
 import deepinv as dinv
 import torch 
 from torch import nn
+
 from src.models.MGS import GSPnP
 
 
@@ -10,7 +11,20 @@ def NoiseLevelEstimator(cfg, physics, dataset):
     Thus it generaly fails if we don't have the ground-truth, moreover, it might underestimate the true noise level. Thus we should follow a more structure, `blind`-setting of estimation with a Neural Network
     for more complicated variants, see for example: https://arxiv.org/abs/2210.04866
   """
-  res = torch.tensor(0.0).to(cfg.execution.device)
+  
+  if cfg.noise.noise_mode != "LogPoisson":
+    raise ValueError("NoiseLevelEstimator is only defined for LogPoisson Noise type")
+  
+  device = torch.device(cfg.execution.device)
+  N0 = torch.tensor(cfg.noise.N0).to(device)
+  mu = torch.tensor(cfg.noise.mu).to(device)
+
+  if len(dataset) == 0:
+    raise ValueError("Can NOT estimate noise level from an empty dataset!")
+
+  estimate = []
+  physics_for_estimation = physics.to(device)
+
   for Ax, y in dataset:
     Ax = Ax.to(cfg.execution.device)
 
@@ -42,15 +56,26 @@ class DRUNetWrapper(dinv.models.DRUNet):
         sigma_tensor = current_sigma.repeat(batch_size)
  
         return super().forward(y, sigma_tensor)
+    
+def _phase1_noise_level(cfg, physics, dataset):
+    noise_mode = str(cfg.noise.noise_mode)
+
+    if noise_mode in ["Gaussian", "Rician"]:
+        return float(cfg.noise.sigma)
+    if noise_mode == "Poisson":
+        return float(cfg.noise.gain)
+    if noise_mode == "ShotNoise":
+        raise NotImplementedError(
+            "Phase 1 can/was intentionally skipped for CodedDiffraction with ShotNoise setting."
+        )
+    if noise_mode == "LogPoisson":
+        return NoiseLevelEstimator(cfg=cfg, physics=physics, dataset=dataset)
 
 def build_model_phase1(cfg, dataloader=None, physics=None) -> nn.Module:
-    if cfg.noise.noise_mode == "Gaussian":
-        noise_level_img = cfg.noise.sigma
-    elif cfg.noise.noise_mode == "Poisson":
-        noise_level_img = cfg.noise.gain
-    else:
-        # for other cases e.g. LogPoissonNoise (low-dosed CT), GammaNoise, GaussianPoissonNoise, we need to estimate the noise level
-        noise_level_img = NoiseLevelEstimator(cfg=cfg, physics=physics, dataset=dataloader.dataset)
+    if dataloader is None or not hasattr(dataloader, "dataset"):
+        raise ValueError("Require training data for estimating intial noise level.")
+
+    noise_level_img = _phase1_noise_level(cfg=cfg, physics=physics, dataset=dataloader.dataset)
 
     model = DRUNetWrapper(in_channels = cfg.datasets.n_channels,
                         out_channels = cfg.datasets.n_channels,
