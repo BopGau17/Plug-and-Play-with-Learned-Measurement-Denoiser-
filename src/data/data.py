@@ -72,6 +72,10 @@ class LoDoPaBDataset(Dataset):
         
         pattern = os.path.join(self.root, f"ground_truth_{self.split}_*.hdf5")
         files = sorted(glob.glob(pattern))
+
+        if not files:
+            raise FileNotFoundError(f"No HDF5 files found for split '{self.split}' in {self.root}")
+
         self._index = []
         for fpath in files:
             with h5py.File(fpath, 'r') as f:
@@ -97,6 +101,11 @@ def compute_noise_range(dataset, num_samples=50,
     """
     Scale noise range by signal magnitude, matching [0,1] image convention, since we are NO LONGER in image space anymore!
     """
+    if len(dataset) == 0:
+        raise ValueError("Dataset is empty. Cannot compute noise range.")
+    if num_samples <= 0:
+        raise ValueError("Number of samples must be POSITIVE!")
+
     signals = []
     for i in range(min(num_samples, len(dataset))):
         x, y, *_ = dataset[i]
@@ -258,9 +267,20 @@ class ResidualDataset(dinv.datasets.HDF5Dataset):
         item = super().__getitem__(idx)
         x, y = item[0], item[1]
         x = x.to(self.device)
-
         y = y.to(self.device)
-        Ax = self.physics.A(x.unsqueeze(0)).squeeze(0)
+
+        if x.ndim == 3:
+            x = x.unsqueeze(0)
+        elif x.ndim == 4 and x.shape[0] == 1:
+            x = x
+        else:
+            raise ValueError(f"Unexpected x shape: {x.shape}")
+
+
+        with torch.no_grad():
+            Ax = self.physics.A(x).squeeze(0)
+        if Ax.ndim == 4 and Ax.shape[0] == 1:
+            Ax = Ax.squeeze(0)
 
         if self.operation in ["Deblurring", "SuperResolution"]:
             min_noise, max_noise = self.min_noise, self.max_noise
@@ -327,62 +347,62 @@ def build_transforms(cfg):
 
 def build_noise_model(cfg):
    if cfg.noise.noise_mode == "Poisson":
-        noise_level_img = _require_scalar(cfg.noise.gain, "noise.gain")
+        noise_level_img = float(_require_scalar(cfg.noise.gain, "noise.gain"))
         noise_model = dinv.physics.PoissonNoise(1 / noise_level_img, clip_positive=True, normalize = True)
    elif cfg.noise.noise_mode == "Gaussian":
-        noise_level_img = _require_scalar(cfg.noise.sigma, "noise.sigma")
+        noise_level_img = float(_require_scalar(cfg.noise.sigma, "noise.sigma"))
         noise_model = dinv.physics.GaussianNoise(sigma = noise_level_img)
    elif cfg.noise.noise_mode == "PoissonGaussian":
      # This is a mixture of both noise above, which is more complicated
-        gain = _require_scalar(cfg.noise.gain, "noise.gain")
-        sigma = _require_scalar(cfg.noise.sigma, "noise.sigma")
+        gain = float(_require_scalar(cfg.noise.gain, "noise.gain"))
+        sigma = float(_require_scalar(cfg.noise.sigma, "noise.sigma"))
         noise_model = dinv.physics.PoissonGaussianNoise(gain=gain, sigma=sigma)
    elif cfg.noise.noise_mode == "LogPoisson":
-        N0 = cfg.noise.N0
-        mu = cfg.noise.mu
+        N0 = float(_require_scalar(cfg.noise.N0, "noise.N0"))
+        mu = float(_require_scalar(cfg.noise.mu, "noise.mu"))
         noise_model = dinv.physics.LogPoissonNoise(N0=N0, mu=mu)  
    elif cfg.noise.noise_mode == "Rician":
-        sigma = _require_scalar(cfg.noise.sigma, "noise.sigma")
+        sigma = float(_require_scalar(cfg.noise.sigma, "noise.sigma"))
         noise_model = dinv.physics.RicianNoise(sigma=sigma)
-   elif cfg.noise.noise_mode in {"ShotNoise", "ShortNoise"}:
-        # ShotNoise is the class name used by this repository. Keep
-        # ShortNoise as an alias for older experiment YAML files.
-        alpha = _require_scalar(cfg.noise.gain, "noise.gain")
+   elif cfg.noise.noise_mode == "ShotNoise":
+        alpha = float(_require_scalar(cfg.noise.gain, "noise.gain"))
         noise_model = ShotNoise(alpha=alpha)
+        if alpha < 0:
+            raise ValueError("ShotNoise requires a non-negative gain parameter.")
    else:
         raise ValueError("Under construction")
    return noise_model
 
 def build_kernel(cfg):
     #---- Superresolution, Deblurring task -----#
-    if cfg.experiments.operation in ("Superresolution", "Deblurring"):
-        if cfg.datasets.blur_type == "gaussian_blur":
-            psf_size = (cfg.training.blur_kernel_size,  cfg.training.blur_kernel_size)
-            kernel_generator = GaussianBlurGenerator(psf_size, sigma_min=cfg.training.blur_sigma, sigma_max=cfg.training.blur_sigma,
+    if cfg.experiments.operation not in ("Superresolution", "Deblurring"):
+        return None
+    
+    if cfg.datasets.blur_type == "gaussian_blur":
+        psf_size = (cfg.training.blur_kernel_size,  cfg.training.blur_kernel_size)
+        kernel_generator = GaussianBlurGenerator(psf_size, sigma_min=cfg.training.blur_sigma, sigma_max=cfg.training.blur_sigma,
                                                             num_channels=cfg.datasets.n_channels,device=cfg.execution.device)
-            kernel = kernel_generator.step(batch_size=1)
-            kernel_torch = kernel["filter"]
-        elif cfg.datasets.blur_type == "motion_blur":
-            kernel_torch = load_degradation("Levin09.npy", _as_path(cfg.paths.base_dir) / "degradations" / "kernels", index=cfg.datasets.blur_kernel_idx)
-            kernel_torch = kernel_torch.unsqueeze(0).unsqueeze(0).float()
-        elif cfg.datasets.blur_type == "uniform_blur":
-            kernel_size = _get_optional(cfg, "training", "blur_kernel_size", None)
-            if kernel_size is None:
-                kernel_size = cfg.datasets.blur_kernel_size
-            kernel_torch = torch.ones(
-                (cfg.datasets.n_channels, kernel_size, kernel_size),
+        kernel = kernel_generator.step(batch_size=1)
+        kernel_torch = kernel["filter"]
+    elif cfg.datasets.blur_type == "motion_blur":
+        kernel_torch = load_degradation("Levin09.npy", _as_path(cfg.paths.base_dir) / "degradations" / "kernels", index=cfg.datasets.blur_kernel_idx)
+        kernel_torch = kernel_torch.unsqueeze(0).unsqueeze(0).float()
+    elif cfg.datasets.blur_type == "uniform_blur":
+        kernel_size = _get_optional(cfg, "training", "blur_kernel_size", None)
+        if kernel_size is None:
+            kernel_size = cfg.datasets.blur_kernel_size
+        kernel_torch = torch.ones(
+            (cfg.datasets.n_channels, kernel_size, kernel_size),
                 device=cfg.execution.device,
             )
-        elif cfg.datasets.blur_type == "preload":
+    elif cfg.datasets.blur_type == "preload":
             kernel_torch = load_degradation("kernels_12.npy", _as_path(cfg.paths.base_dir) / "degradations" / "kernels", index=cfg.datasets.blur_kernel_idx)
             kernel_torch = kernel_torch.unsqueeze(0).unsqueeze(0).float()    
-        else:
-            raise ValueError(
-                f"Unsupported blur_type={cfg.datasets.blur_type!r} for "
-                f"operation={cfg.experiments.operation!r}."
-            )
     else:
-       kernel_torch = None
+        raise ValueError(
+            f"Unsupported blur_type={cfg.datasets.blur_type!r} for "
+            f"operation={cfg.experiments.operation!r}."
+            )
 
     return kernel_torch
 
@@ -399,29 +419,7 @@ def build_base_data(cfg, train_transform, test_transform):
 
     val_dataset = None
 
-    if operation == "MRI":
-        train_dataset = dinv.datasets.SimpleFastMRISliceDataset(
-            base_dir,
-            anatomy=cfg.datasets.anatomy,
-            train=True,
-            train_percent=1.0,
-            transform=train_transform,
-            download=False,
-        )
-        test_dataset = dinv.datasets.SimpleFastMRISliceDataset(
-            base_dir,
-            anatomy=cfg.datasets.anatomy,
-            train=False,
-            train_percent=1.0,
-            transform=test_transform,
-            download=False,
-        )
-        raise NotImplementedError(
-            "The MRI branch currently does not define a validation dataset. "
-            "Add an explicit MRI validation split before using build_data_measurement."
-        )
-
-    elif operation == "CT" and dataset_name == "LoDoPaB":
+    if operation == "CT" and dataset_name == "LoDoPaB":
         data_dir = _as_path(
             _get_optional(cfg, "paths", "lodopab_dir", base_dir / "LoDoPaB-Master")
         )
@@ -454,7 +452,10 @@ def build_base_data(cfg, train_transform, test_transform):
             base_train = dinv.datasets.BSDS500(
                 bsds500_dir, train=True, download=True, transform=None
             )
+
+            generator = torch.Generator().manual_seed(cfg.experiments.seed)
             indices = torch.randperm(len(base_train))
+            
             n_val_images = min(40, len(base_train))
             val_indices = indices[-n_val_images:]
             train_indices = indices[:-n_val_images]
@@ -502,20 +503,16 @@ def get_physics_by_task(cfg, noise_model, kernel_torch, train=True):
         :param kernel_torch torch.kernel: convolutional kernel for specific task 
         :param n_channels torch.float | float: number of channels in image
         :param img_size torch.float | float: size of images to be processed
-
-        TODO: the MRI and CT parts are unfinished!
     """
-    if train:
-        img_size = cfg.datasets.img_size
-    else:
-        img_size = cfg.datasets.img_size_test
+    img_size = cfg.datasets.img_size if train else cfg.datasets.img_size_test
+    device = cfg.execution.device
 
     if cfg.experiments.operation == "Deblurring":
 #------ Deblurring task------------#
         physics = dinv.physics.BlurFFT(
         img_size=(cfg.datasets.n_channels, img_size, img_size),
         filter=kernel_torch,
-        device=cfg.execution.device,
+        device=device,
         noise_model= noise_model)
     
     elif cfg.experiments.operation == "Superresolution":
@@ -525,19 +522,19 @@ def get_physics_by_task(cfg, noise_model, kernel_torch, train=True):
             img_size=(cfg.datasets.n_channels, img_size, img_size),
             factor=factor,
             filter=kernel_torch,
-            device=cfg.execution.device,
+            device=device,
             noise_model= noise_model)
     elif cfg.experiments.operation == "CodedDiffraction":
 #------- Coded Diffraction task ------------------#        
         B = CDC(img_size=img_size, J = cfg.datasets.J, device=cfg.execution.device, mask_type=cfg.datasets.mask_type)
         physics = dinv.physics.Physics(A = B,
                                    noise_model=noise_model,
-                                   device=cfg.execution.device)
+                                   device=device)
     elif cfg.experiments.operation == "Inpainting":
 #------- Inpainting task ------------------# 
         physics = dinv.physics.Inpainting(img_size=(cfg.datasets.n_channels, img_size, img_size),
                                           mask = cfg.datasets.mask_inpaint,
-                                          device=cfg.execution.device,
+                                          device=device,
                                           noise_model=noise_model)
 
     elif cfg.experiments.operation == "CT":
@@ -546,13 +543,13 @@ def get_physics_by_task(cfg, noise_model, kernel_torch, train=True):
             num_angles = cfg.datasets.num_angles
         else:
             num_angles = cfg.datasets.num_angles_test
-        base_physics = dinv.physics.Tomography(angles = torch.linspace(0,180, num_angles, device=cfg.execution.device),
+        base_physics = dinv.physics.Tomography(angles = torch.linspace(0,180, num_angles, device=device),
                                            img_width = img_size, normalize=cfg.datasets.normalize_CT, 
                                            parallel_computation = True,
-                                           device = cfg.execution.device, noise_model = noise_model)   
+                                           device = device, noise_model = noise_model)   
         if cfg.datasets.num_angles != cfg.datasets.num_subsample:
-            S = Subsampling(num_subsample=cfg.datasets.num_subsample, device=cfg.execution.device)
-            physics = dinv.physics.LinearPhysics(A=lambda z: S(base_physics.A(z)), device=cfg.execution.device,
+            S = Subsampling(num_subsample=cfg.datasets.num_subsample, device=device)
+            physics = dinv.physics.LinearPhysics(A=lambda z: S(base_physics.A(z)), device=device,
                                                 img_size=(cfg.datasets.n_channels, img_size, img_size), noise_model=noise_model) 
         else:
             physics = base_physics
@@ -573,6 +570,10 @@ def is_valid_h5(path):
 
 # For phase2 and phase3
 def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dataset = False, denoiser=None, sigma = None):
+    
+    if phase not in {"phase1", "phase2", "phase3"}:
+        raise ValueError(f"Unknown training phase {phase!r} | Expected phase1, phase2 or phase3 as input.")
+    
     train_transform, test_transform = build_transforms(cfg)
     train_dataset, test_dataset, val_dataset = build_base_data(cfg, train_transform=train_transform, test_transform=test_transform)
     
@@ -584,9 +585,6 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     physics_train = get_physics_by_task(cfg, noise_model, kernel_torch_train, train=True)
     physics_eval = get_physics_by_task(cfg, noise_model, kernel_torch_eval, train=False)
 
-    vary_noise = bool(_get_optional(cfg, "noise", "vary_noise", False))
-    load_physics_generator_params = vary_noise
-
     cpu_args = deepcopy(cfg)
     cpu_args.execution.device = "cpu"
 
@@ -595,6 +593,10 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     physics_eval_cpu  = get_physics_by_task(cpu_args, noise_model, kernel_torch_cpu, train=False)
 
     physics_genarator = None #Init
+
+    vary_noise = bool(_get_optional(cfg, "noise", "vary_noise", False))
+    load_physics_generator_params = vary_noise
+
     if vary_noise:
         if cfg.noise.noise_mode == "Poisson":
             physics_genarator = dinv.physics.generator.GainGenerator(gain_min=cfg.noise.noise_gen_min, gain_max=cfg.noise.noise_gen_max, device=cfg.execution.device)
@@ -602,34 +604,46 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
             physics_genarator = dinv.physics.generator.SigmaGenerator(sigma_min=cfg.noise.noise_gen_min, sigma_max=cfg.noise.noise_gen_max, device=cfg.execution.device)
         
     if physics_genarator is None:
-        if cfg.noise.noise_mode == "Poisson":
-            noise_param = cfg.noise.gain
-        elif cfg.noise.noise_mode == "Gaussian":
-            noise_param = cfg.noise.sigma
-        elif cfg.noise.noise_mode in {"ShotNoise", "ShortNoise"}:
-            noise_param = cfg.noise.gain
-        elif cfg.noise.noise_mode == "Rician":
-            noise_param = cfg.noise.sigma
+        if cfg.noise.noise_mode in {"Poisson", "ShotNoise", "PoissonGaussian"}:
+            noise_param = _require_scalar(cfg.noise.gain, "noise.gain")
+        elif cfg.noise.noise_mode in {"Gaussian", "Rician"}:
+            noise_param = _require_scalar(cfg.noise.sigma, "noise.sigma")
+        elif cfg.noise.noise_mode == "LogPoisson":
+            noise_param = f"N0_{cfg.noise.N0}_mu_{cfg.noise.mu}"
         else:
-            noise_param = 0.0  # Default value for other noise modes
-    else:
-        noise_param = 100.0  # Indicate that the noise parameter is varying during training
-
+            noise_param = "Default" # Default value for other noise modes
 
     if isinstance(noise_param, (list, tuple, np.ndarray)):
         raise ValueError("Select one noise.gain/noise.sigma value before generating measurements.")
 
     if save_dir is None:
-        if cfg.experiments.operation == "Deblurring":
-            measurement_dir = (_as_path(cfg.paths.base_dir) / "measurements" / cfg.experiments.operation / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.datasets.blur_type}").resolve()
-        elif cfg.experiments.operation == "Superresolution":
-            measurement_dir = (_as_path(cfg.paths.base_dir) / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" /f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.datasets.factor}").resolve()
-        elif cfg.experiments.operation == "CT":
-            measurement_dir = (_as_path(cfg.paths.base_dir) / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}" / f"{cfg.datasets.num_subsample}").resolve()
+        # ----  Saving logics based on defined noise model ----
+        measurement_dir = _as_path(cfg.paths.base_dir) / "measurements" / str(cfg.experiments.operation)
+        if isinstance(noise_param, (int, float, np.number)):
+            noise_dir_name = f"{float(noise_param):.2f}"
         else:
-            measurement_dir = (_as_path(cfg.paths.base_dir) / "measurements" / cfg.experiments.operation / f"{cfg.datasets.dataset_name}" / f"{cfg.datasets.n_channels}" / f"{cfg.noise.noise_mode}_noise" / f"{noise_param:.2f}").resolve()
+            noise_dir_name = str(noise_param)
+        noise_dir = f"{cfg.noise.noise_mode}_noise"
+        if operation == "Deblurring":
+            measurement_dir = measurement_dir / noise_dir / noise_dir_name / str(cfg.datasets.blur_type)
+        elif operation == "Superresolution":
+            measurement_dir = (
+                measurement_dir / str(cfg.datasets.dataset_name) / str(cfg.datasets.n_channels)
+                / noise_dir / noise_dir_name / str(cfg.datasets.factor)
+            )
+        elif operation == "CT":
+            measurement_dir = (
+                measurement_dir / str(cfg.datasets.dataset_name) / str(cfg.datasets.n_channels)
+                / noise_dir / noise_dir_name / str(cfg.datasets.num_subsample)
+            )
+        else:
+            measurement_dir = (
+                measurement_dir / str(cfg.datasets.dataset_name) / str(cfg.datasets.n_channels)
+                / noise_dir / noise_dir_name
+            )
     else:
-        measurement_dir = Path(save_dir).resolve()
+        measurement_dir = Path(save_dir).expanduser().resolve()
+
 
     train_save_dir = measurement_dir / "train"
     eval_save_dir  = measurement_dir / "Eval"
@@ -745,7 +759,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
             test_dataset  = make_ds(eval_dataset_path,  "test",  physics_eval_cpu)
         
         if example_dataset:
-            example_dataset = torch.utils.data.Subset(test_dataset, [48])
+            example_dataset = torch.utils.data.Subset(test_dataset, [5])
         
     
     train_dataloader = DataLoader(train_dataset, batch_size=cfg.training.batch_size, num_workers=cfg.training.num_workers, shuffle=True, pin_memory=True)
@@ -766,17 +780,24 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     }
     else:
         if example_dataset:
+            if len(test_dataset) <= 5:
+                rainse IndexError(f"Intended image from the paper corresponds to the 5-th image from test dataset with respected random seed.")
             example_dataloader = DataLoader(example_dataset, batch_size= 1, num_workers=cfg.training.num_workers, shuffle=False, pin_memory=True) 
+            
         else:
             example_dataloader = None
-        return {
+        
+        result = {
         "physics": physics_train,
         "physics_eval": physics_eval,
         "train_dataloader": train_dataloader,
         "val_dataloader": val_dataloader,
         "test_dataloader": test_dataloader,
-        "example_dataloader": example_dataloader,
         "dataset_path": train_dataset_path,
-        "dataset_path_eval": eval_dataset_path,
-    }
+        "dataset_path_eval": eval_dataset_path}
+
+        if phase != "phase1":
+            result["example_dataloader"] = example_dataloader
+        return result
+
 
