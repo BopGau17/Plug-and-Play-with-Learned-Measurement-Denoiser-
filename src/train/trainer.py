@@ -17,9 +17,11 @@ class Trainer_p2(dinv.Trainer):
 
     def __init__(self, max_noise, min_noise, noise_step, use_bias, max_pixel = 1.0, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.max_noise_level = max_noise
-        self.min_noise_level = min_noise  
-        self.noise_step = noise_step
+        
+        self.max_noise_level = float(max_noise)
+        self.min_noise_level = float(min_noise)  
+        self.noise_step = float(noise_step)
+
         self.avg_sigma = (self.max_noise_level + self.min_noise_level) / 2
         self.eval_noise = torch.arange(self.min_noise_level, self.max_noise_level, self.noise_step)
         self.max_pixel = max_pixel 
@@ -41,6 +43,9 @@ class Trainer_p2(dinv.Trainer):
        """
         Override the model_inference, otherwise the forward pass won't recognize y_m in each iteration
        """
+       
+       if x is None:
+         raise ValueError("model_inference requires the input batch x")
 
        batch_size = x.shape[0] 
        if sigma is None:
@@ -143,6 +148,8 @@ class Reg_Trainer(dinv.Trainer):
         self.eval_noise = torch.arange(self.min_noise_level, self.max_noise_level, self.noise_step)
 
     def model_inference(self, y, physics, x=None, sigma=None, train=False, **kwargs):
+       if x is None:
+          raise ValueError("model_inference requires the input batch x.")
        batch_size = x.shape[0] 
 
        if sigma is None:
@@ -239,6 +246,11 @@ class Reg_Trainer(dinv.Trainer):
         list_epochs = np.append(list_epochs, self.epochs - 1)
 
         n = len(list_epochs)
+        if n == 0:
+            raise RuntimeError("No checkpoint epochs were selected for validation")
+        if n_images_val <= 0:
+            raise ValueError("n_images_val must be > 0.")
+
         tot_batches = int(np.ceil(n_images_val / val_dataloader.batch_size))
 
         val_loss = torch.zeros((n))
