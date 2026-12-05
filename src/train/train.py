@@ -11,15 +11,68 @@ from src.train.training_phases.phase3 import run_phase3
 from src.utils.gen_utils import set_seed
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SUPPORTED_PHASES = ("phase1", "phase2", "phase3", "all")
+
+# ---- Protect before failing with quick check of required TRAINING parameters :) ----
+PHASE_REQUIRED_KEYS = {
+    "phase1": (
+        "training.epoch_p1",
+        "training.lr_p1",
+        "training.weight_decay_p1",
+        "training.epoch_step_p1",
+        "training.gamma_p1",
+        "training.min_noise",
+        "training.max_noise",
+        "training.batch_size",
+        "training.num_workers",
+    ),
+    "phase2": (
+        "training.epoch_p2",
+        "training.lr_p2",
+        "training.weight_decay_p2",
+        "training.epoch_step_p2",
+        "training.gamma_p2",
+        "training.min_noise",
+        "training.max_noise",
+        "training.noise_step",
+        "training.batch_size",
+        "training.num_workers",
+        "training.warmup_phase1",
+        "training.warmup_phase2",
+        "training.use_bias",
+    ),
+    "phase3": (
+        "training.epoch_p3",
+        "training.lr_p3",
+        "training.weight_decay_p3",
+        "training.epoch_step_p3",
+        "training.gamma_p3",
+        "training.min_noise",
+        "training.max_noise",
+        "training.noise_step",
+        "training.warmup_phase2",
+        "training.num_subit_p3",
+        "training.mu_p3",
+        "training.eps_tol_p3",
+        "training.tol_p3",
+        "training.alpha_p3",
+    ),
+}
+
+
 
 def parse_args():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Train the conditional measurement denoiser."
+    )
 
-    parser.add_argument("--config", type=str, default=None, help="Path to the experiment the YAML configuration file")
+    parser.add_argument("--config", type=Path,
+                        required=True, help="Path to the experiment the YAML configuration file")
+    
     # define the global arguments:
     parser.add_argument(
         "--phase",
-        choices=["phase1", "phase2", "phase3", "all", "others", "test"],
+        choices=SUPPPORTED_PHASES,
         default=None,
         help="Override the phase specified in the YAML configuration.",
     )
