@@ -6,8 +6,11 @@ experiments:
 training:
    phase: phase2
    epoch_p2: 1000
+   weight_decay_p2: 1e-8
+   epoch_step_p2: 1
    lr_p2: 1e-4
    gamma_p2: 0.999975
+
    batch_size: 16
    num_workers: 0
    max_noise: 0.075
@@ -15,7 +18,7 @@ training:
    noise_step: 0.01
    bias: 0.0
    use_bias: false
-   warmup_phase1: false
+   warmup_phase1: true
    warmup_phase2: false
 
 datasets:

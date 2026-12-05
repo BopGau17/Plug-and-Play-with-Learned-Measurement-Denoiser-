@@ -6,6 +6,11 @@ experiments:
 training:
    phase: phase2
    epoch_p2: 1000
+   lr_p2: 2e-4
+   weight_decay_p2: 1e-8
+   epoch_step_p2: 1
+   gamma_p2: 0.99975
+
    batch_size: 16
    num_workers: 0
    max_noise: 0.075

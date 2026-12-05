@@ -6,6 +6,11 @@ experiments:
 training:
    phase: phase1
    epoch_p1: 200
+   lr_p1: 2e-4
+   weight_decay_p1: 1e-8
+   epoch_step_p1: 1
+   gamma_p1: 0.99975
+   
    min_noise: 0.0
    max_noise: 0.075
    noise_step: 0.01
