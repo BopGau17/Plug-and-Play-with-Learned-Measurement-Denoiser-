@@ -322,7 +322,7 @@ def _load_measurement_model(args, model):
 
     else:
         raise ValueError(
-            f"Unknown use_model {phase!r}. Expected 'p2' or 'p3'."
+            f"Unknown use_model {phase!r}. Expected 'p2' or 'p3'.")
 
     model.load_state_dict(model_state, strict=True)
     return model
@@ -667,10 +667,22 @@ def run_comparison_ADMM(args):
         save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" /  f"Method_MADMM_{args.prior_mode}").resolve()
 
 
+    save_dir_results = save_dir_results / getattr(args, "run_label", "default")
     results = comparison(args, alpha=best_alpha, scale1=best_scale1, sigma1 = best_sigma1, scale2=best_scale2, sigma2=best_sigma2,
                                test_dataloader=data_dict['test_dataloader'], physics=data_dict['physics_eval'], save_dir=save_dir_results,model=our_model,
                                 regularized=True, plot_results=False, x0_compare=False, example_dataloader=data_dict['example_dataloader'], denoiser = denoiser)
     
+    return {
+        "best_parameters": {
+            "alpha": best_alpha,
+            "scale1": best_scale1,
+            "sigma1": best_sigma1,
+            "scale2": best_scale2,
+            "sigma2": best_sigma2
+        },
+        "test_metrics": results,
+        "result_dir": str(save_dir_results),
+    }
 
 # Comparison with conventional methods
 def run_comparison_conventional(args):
@@ -696,7 +708,8 @@ def run_comparison_conventional(args):
     denoiser = build_denoiser(args)
 
     save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method / args.conv_prior_mode / args.iteration_type).resolve()
-    
+    save_dir_results = save_dir_results / getattr(args, "run_label", "default")
+
     if args.denoised_init:
         denoiser_init = _load_pure_denoiser_init(args)
 
@@ -749,7 +762,13 @@ def run_comparison_conventional(args):
         else:
             result = best_model_eval_lamb(args, iteration=args.iteration_type,data_fidelity=data_fidelity, prior=prior, lambda_reg=ft['Best_lambda'], physics=data_dict['physics_eval'],
                                        stepsize=ft['Best_stepsize'], dataloader=data_dict['test_dataloader'], example_dataloader=data_dict['example_dataloader'], save_dir=save_dir_results)
-        
+    
+    return {
+        "best_parameters": ft,
+        "test_metrics": result,
+        "results_dir": str(save_dir_results)
+    }
+
 def run_comparison_IDBP(args):
     
     # ---- Building data block ----
@@ -779,6 +798,8 @@ def run_comparison_IDBP(args):
     else:
         save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method).resolve()
 
+    save_dir_results = save_dir_results / getattr(args, "run_label", "default")
+
     if args.operation == "Deblurring" and args.method == "IDBP":
         ft = find_best_epsilon(args, kernel=kernel, dataloader=data_dict['val_dataloader'], denoiser=denoiser, physics=data_dict['physics_eval'], delta = 1.)
         # ---- As suggested in the paper, we fixed delta and fine-tune only one parameter
@@ -795,6 +816,12 @@ def run_comparison_IDBP(args):
         result = model_IDBP.test(data_dict['test_dataloader'], save_dir=save_dir_results, 
                                  sigma=ft['best_sigma'], max_iter=args.idbp_max_iter,
                                 delta=ft['best_delta'], delta_step=args.idbp_delta_step, verbose = False, plot_results = False)
+
+    return {
+        "best_parameters": ft,
+        "test_metrics": result,
+        "results_dir": str(save_dir_results)
+    }
 
 
 def run_comparison_Rician(args):
@@ -1049,6 +1076,3 @@ def compute_SNR(args):
     SNR_std = SNRs.std(unbiased = len(SNRs)> 1).item()
 
     print(f"SNR for {args.gain:.1f} is {SNR_mean:.3f} +- {SNR_std:.3f} dB")
-
-
-        

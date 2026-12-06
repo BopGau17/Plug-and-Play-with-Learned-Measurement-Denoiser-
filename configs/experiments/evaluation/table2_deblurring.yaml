@@ -45,6 +45,9 @@ noise:
     - 80
 
 model:
+  checkpoint_source: "user"
+  pretrained_root: "./pretrained_models"
+
   nb: 4
   use_model: "p2"
   # If test with model trained from the 3rd phase, set 
@@ -64,7 +67,7 @@ MPnP:
 
   num_iter: 1500
   num_subit: 5
-  tol: 1.0e-6
+  tol: 1.0e-5
 
 Conventional:
   denoised_init:
@@ -88,10 +91,11 @@ Conventional:
 
   stepsize_range: [0.05, 0.5, 0.05]
   lambda_range: [0.01, 0.1, 0.01]
-  noise_lvl_range: [0.04, 0.85, 0.01]
+
+  noise_lvl_range: [0.04, 0.085, 0.01]
 
 IDBP:
-  idbp_max_iter: 500
+  idbp_max_iter: 100
   idbp_max_iter_ft: 100
   idbp_delta_step: 1.0
 
