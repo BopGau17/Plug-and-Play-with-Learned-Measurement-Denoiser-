@@ -130,6 +130,12 @@ def run_phase3(cfg):
         val_dataloader= data["val_dataloader"], 
         n_images_val = cfg.datasets.n_val_images,
         verbose = True)
+
+    best_model_p3_state = {
+        key: value.detach().cpu().clone()
+        for key, value in best_model_p3.state_dict.items()
+    }   
+    jacobian_norm = torch.as_tensor(R_loss).detach().cpu().clone()
     
     # Load best model for scaling factor t
     best_model_p3_scaled, R_loss_scaled = trainer_p3.load_best_model(
@@ -141,14 +147,20 @@ def run_phase3(cfg):
         verbose = True,
         jac_norm_tensor = R_loss)
     
+    best_model_p3_scaled_state = {
+        key: value.detach().cpu().clone 
+        for key, value in best_model_p3_scaled.state_dict().items()
+    }
+    jacobian_norm_scaled = torch.as_tensor(R_loss_scaled).detach().cpu().clone()
+    
     # Save the best models and the R_loss values to use it later for eval
     phase3_save_dir = out_dir / str(cfg.experiments.operation) / "best_models"
     phase3_save_dir.mkdir(parents=True, exist_ok=True) 
     
     torch.save({
-        "best_model_p3": best_model_p3.state_dict(), #state_dict for non_scaled model
-        "best_model_p3_scaled": best_model_p3_scaled.state_dict(), #state_dict for scaled model
-        "R_loss": R_loss,
-        "R_loss_scaled": R_loss_scaled
+        "best_model_p3":  best_model_p3_state, #state_dict for non_scaled model
+        "best_model_p3_scaled": best_model_p3_scaled_state, #state_dict for scaled model
+        "R_loss": jacobian_norm,
+        "R_loss_scaled": jacobian_norm_scaled
     }, phase3_save_dir / "best_models.pth.tar"
 )    

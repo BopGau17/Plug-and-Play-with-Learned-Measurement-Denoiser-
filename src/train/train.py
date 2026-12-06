@@ -59,6 +59,23 @@ PHASE_REQUIRED_KEYS = {
     ),
 }
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Train the conditional measurement denoiser."
+    )
+
+    parser.add_argument("--config", type=Path,
+                        required=True, help="Path to the experiment the YAML configuration file")
+    
+    # define the global arguments:
+    parser.add_argument(
+        "--phase",
+        choices=SUPPPORTED_PHASES,
+        default=None,
+        help="Override the phase specified in the YAML configuration.",
+    )
+
+    return parser.parse_args()
 
 def _require_config_keys(cfg: DictConfig, phases: Iterable[str]) -> None:
     r"""
@@ -98,6 +115,11 @@ def _prepare_config(config_path: Path, phase_override: str | None) -> DictConfig
         cfg.training = {}
     
     cfg.paths.project_root = str(PROJECT_ROOT)
+    if OmegaConf.select(cfg, "paths.base_dir") is None:
+        cfg.paths.base_dir = str(PROJECT_ROOT / "data")
+    if OmegaConf.select(cfg, "paths.our_dir") is None:
+        cfg.paths.out_dir = str(PROJECT_ROOT / "training_runs") 
+    
     if OmegaConf.select(cfg, "execution.device") is None:
         cfg.execution.device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -147,25 +169,6 @@ def _phases_to_run(cfg: DictConfig) -> list[str]:
             "phase 1 is intentionally skipped for CodedDiffraction with ShotNoise."
         )
     return phases
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Train the conditional measurement denoiser."
-    )
-
-    parser.add_argument("--config", type=Path,
-                        required=True, help="Path to the experiment the YAML configuration file")
-    
-    # define the global arguments:
-    parser.add_argument(
-        "--phase",
-        choices=SUPPPORTED_PHASES,
-        default=None,
-        help="Override the phase specified in the YAML configuration.",
-    )
-
-    return parser.parse_args()
 
 def main():
     args = parse_args()
