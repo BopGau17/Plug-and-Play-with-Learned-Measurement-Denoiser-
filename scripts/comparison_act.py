@@ -1,6 +1,7 @@
 import deepinv as dinv
 import torch 
 import numpy as np
+from torch.utils.data import DataLoader 
 from deepinv.models.utils import get_weights_url, load_state_dict_from_url
 from pathlib import Path
 import shutil
@@ -39,6 +40,7 @@ from src.algorithms.MPnP import ADMM_CD, tune_reg_CD, test_CD
 from src.algorithms.AmplitudeFlow import tune_WF, test_WF
 from src.utils.Finetune import sub_find_best_sigma
 from src.data.data import DenoisedMeasurementDataset
+from src.data import data
 
 p_loss = dinv.metric.PSNR(reduction=None)
 ssim = dinv.metric.SSIM(reduction=None)
@@ -88,6 +90,7 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
             no_learnings_ssim.append(ssim(physics.A_adjoint(y_batch), xt_batch).item())
 
             prior = dinv.optim.Tikhonov() # For this first experiment, we compare with respect to fixed object prior for THE INIT ONLY!
+            
             # Initialization
             x0 = physics.A_adjoint(y_batch) 
             rec_batch, constr_err_batch, error_batch, psnr_batch = ADMM(args, x0=x0, y_m=y_batch, num_iter=args.num_iter, num_subit=args.num_subit, alpha=alpha, sigma1=sigma1, model=model,
@@ -209,7 +212,7 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
 
 
 
- ## For Poisson methods
+# ---- For Poisson methods ----
 def comparision_Poisson(args, alpha, num_iter, num_subit, physics, bkg,
                              test_dataloader, save_dir=None, regularized=True,plot_results=False, example_dataloader=None):
     r"""
@@ -258,8 +261,6 @@ def comparision_Poisson(args, alpha, num_iter, num_subit, physics, bkg,
         std_ssim = final_ssim.std().item()
 
     print(f" SSIM {average_ssim:.3f} +- {std_ssim:.3f} \n PSNR {average_psnr:.3f} +- {std_psnr:.3f} dB")
-
-    # New: removed the list of PSNR of ALL reconstructions
     return average_psnr, std_psnr
 
 
@@ -270,14 +271,12 @@ def build_denoiser(args):
     """
     if args.denoiser == "GSDRUNet":
         if args.n_channels == 1:
+            # ---- This is a very NAIVE safe guard, because the current checkpoints of deepinv has (maybe unintentionally) wrong keys regarding PSNR ----
             file_name = "GSDRUNet_grayscale_torch.ckpt"
             url = get_weights_url(model_name="gradientstep", file_name=file_name)
             
             denoiser = dinv.models.GSDRUNet(in_channels=1, out_channels=1, device=args.device, pretrained=None)
-
-            # This automatically handles downloading to YOUR user cache and loading the dict safely
             ckpt = torch.hub.load_state_dict_from_url(url, map_location=args.device)
-
             state = ckpt["state_dict"] if "state_dict" in ckpt else ckpt
 
             # remove non-weight entries that break strict loading
@@ -323,7 +322,6 @@ def build_prior(args):
     else:        
         raise NotImplementedError(f"Prior mode {args.conv_prior_mode} not implemented yet.")
     
-    # Change 06.07.2026: remove the noise variable from the data-fidelity
 def build_data_fidelity(args):
     if args.fidelity_mode == "L2":
         return dinv.optim.L2()
@@ -335,21 +333,21 @@ def build_data_fidelity(args):
         raise NotImplementedError(f"Fidelity mode {args.fidelity_mode} not implemented yet.")
     
 
-# Comparison with ADMM
+# ---- Comparison with ADMM ----
 def run_comparison_ADMM(args):
 
-    # Building data block
+    # ---- Building data block ----
     kernel = data.build_kernel(args)
 
-    #n_split = [args.n_train_images, args.n_val_images, args.n_test_images]
     noise_param = args.sigma if args.noise_mode in ["Gaussian", "Rician"] else args.gain if args.noise_mode == "Poisson" else args.N0
-    #save_dir = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}"/ args.method).resolve()
+
     if args.operation == "Deblurring":
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}" / args.method).resolve()
     elif args.operation == "Superresolution":
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.factor}" / args.method).resolve()
     elif args.operation == "CT":
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.num_angles}_Angles" / args.method).resolve()
+    elif args.operation == ""
     else:
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method).resolve()
 
@@ -359,19 +357,7 @@ def run_comparison_ADMM(args):
 
     our_model = bms.build_final_model(args, args.n_channels) 
 
-    if args.use_model == "p3":
-    # Load the best checkpoint from phase 3
-        ckpt_root = (
-        args.base_dir
-        / "training_runs"
-        / "phase3"
-        / args.operation
-        / str(args.mu_p3)
-        / "ckpts"
-    )
-
-
-    elif args.use_model == "p2":
+    if args.use_model == "p2":
     # Load the best checkpoint from phase 2
         ckpt_root = (
         args.base_dir
@@ -381,20 +367,48 @@ def run_comparison_ADMM(args):
         / args.operation
         / "ckpts"
     )
-    state = load_phase2_model(args, ckpt_root)
+    best_ckpts = list(ckpt_root.glob("ckp_best.pth.tar"))
 
+    if not best_ckpts:
+        best_ckpts = list(ckpt_root.glob("*/ckp_best.pth.tar"))
+    if not best_ckpts:
+        raise FileNotFoundError(
+            f"No training ckp_best.pth.tar found under {ckpt_root}."
+        )
+    ckpt_file = max(best_ckpts, key = lambda path: path.stat().st_mtime)
+    print(f"loading checkpoint: {ckpt_file}", flush=True)
+    state = torch.load(ckpt_file, map_location=args.device, weights_only=True)
+
+    if "state_dict" not in state:
+        raise KeyError(f"Phase-2 checkpoint {ckpt_file} has NO 'state_dict' entry!") 
+    model_state  = state["state_dict"]   
+
+
+    elif args.use_model == "p3":
+    # Load the best checkpoint from phase 3
+        ckpt_file = (
+        args.base_dir
+        / "training_runs"
+        / "phase3"
+        / args.operation
+        / "best_models"
+        / "best_models.pth.tar"
+    )
+        if not ckpt_file.is_file():
+            raise FileNotFoundError(f"Phase 3 checkpoint NOT found: {ckpt_file}")
+        print(f"Loading checkpoint: {ckpt_file}", flush=True)
+        state = torch.load(ckpt_file, map_location=args.device, weights_only=True)
+
+        if "best_model_p3" not in state:
+            raise KeyError(
+                f"Phase 3 checkpoint {ckpt_file} has NO 'best_model_p3' entry."
+            )
+        model_state = state["best_model_p3")
     else:
         raise ValueError(f"Unknown model selection: {args.use_model}")
-
-    print(f"Loading checkpoint: {ckpt_file}", flush=True)
-
-    state = torch.load(
-    ckpt_file,
-    map_location=args.device,
-    weights_only=True
-)
-
-    our_model.load_state_dict(state["state_dict"])
+    
+    # ---- load best model ----
+    our_model.load_state_dict(model_state)
 
 
     # Since we mainly used GSDRUNet, we simply download it the pretrained models from the torch server

@@ -24,6 +24,9 @@ def _get_model_channels(cfg):
         f"Unsupported operation for phase 3: {cfg.experiments.operation!r}."
     )
 
+def format_mu_name(mu):
+    return f"{float(mu):.0e}".replace("e-0", "e-").replace("e+0", "e+")
+
 def _load_latest_phase2_checkpoint(checkpoint_root, device):
     checkpoint_root = Path(checkpoint_root)
     if not checkpoint_root.is_dir():
@@ -85,6 +88,11 @@ def run_phase3(cfg):
     ckpt_dir = out_dir / str(cfg.experiments.operation) / "ckpts"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
+    mu_nametag = format_mu_name(cfg.training.mu_p3)
+    phase3_mu_dir = out_dir / str(cfg.experiments.operation) / f"mu_{mu_nametag}"
+    ckpt_dir = phase3_mu_dir / "ckpts"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
     min_noise = float(cfg.training.min_noise)
     max_noise = float(cfg.training.max_noise)
     noise_step = float(cfg.training.noise_step)
@@ -117,16 +125,42 @@ def run_phase3(cfg):
 
     trainer_p3.train()
 
-    run_directories = [path for path in ckpt_dir.iterdir() if path.is_dir()]
+    # ---- This step is essential for loading previous epochs for load_best_model
+    ckpt_step = int(trainer_p3.ckp_interval)
+    ckpt_epochs = list(
+        range(
+            ckpt_step,
+            ckpt_step * (int(trainer_p3.epochs) // ckpt_step),
+            ckpt_step
+        )
+    )
+
+    ckpt_epochs.append(int(trainer_p3.epochs) - 1)
+    expected_ckpt_names = {
+        f"ckp_{epoch}.pth.tar" for epoch in ckpt_epochs
+    } 
+
+    run_directories = []
+    for path in ckpt_dir.iterdir():
+        if path.is_dir():
+            names = {ckp.name for ckp in path.glob("ckp_*.pth.tar")}
+            if expected_ckpt_names.issubset(names):
+                run_directories.append(path)
+
     if not run_directories:
         raise FileNotFoundError(
             f"Training completed but no checkpoint run directory was found in {ckpt_dir}."
         )
-    latest_run = max(run_directories, key=lambda path: path.stat().st_mtime)
+    latest_run = max(run_directories,
+     key=lambda path: max(
+            (path / name).stat().st_mtime for name in expected_ckpt_names
+        )
+     )
+     print(f"Loading 3rd Phase epoch checkpoints from: {latest_run}", flush=True)
 
     # Load best model for scaling factor 1.0
     best_model_p3, R_loss = trainer_p3.load_best_model(
-        latest_ckpt, jac_norm=1., alpha =1.0, 
+        latest_run, jac_norm=1., alpha =1.0, 
         val_dataloader= data["val_dataloader"], 
         n_images_val = cfg.datasets.n_val_images,
         verbose = True)
@@ -139,7 +173,7 @@ def run_phase3(cfg):
     
     # Load best model for scaling factor t
     best_model_p3_scaled, R_loss_scaled = trainer_p3.load_best_model(
-        latest_ckpt,
+        latest_run,
         jac_norm = 1.,
         alpha = cfg.training.alpha_p3,
         val_dataloader = data["val_dataloader"],
@@ -154,13 +188,17 @@ def run_phase3(cfg):
     jacobian_norm_scaled = torch.as_tensor(R_loss_scaled).detach().cpu().clone()
     
     # Save the best models and the R_loss values to use it later for eval
-    phase3_save_dir = out_dir / str(cfg.experiments.operation) / "best_models"
+    phase3_save_dir = phase3_mu_dir / "best_models"
     phase3_save_dir.mkdir(parents=True, exist_ok=True) 
     
+    final_ckpt = phase3_save_dir / "best_models.pth.tar"
+
     torch.save({
         "best_model_p3":  best_model_p3_state, #state_dict for non_scaled model
         "best_model_p3_scaled": best_model_p3_scaled_state, #state_dict for scaled model
         "R_loss": jacobian_norm,
         "R_loss_scaled": jacobian_norm_scaled
-    }, phase3_save_dir / "best_models.pth.tar"
+    }, final_ckpt
 )    
+
+print(f"Saved final Phase 3 model(s) to {final_ckpt}", flush=True)
