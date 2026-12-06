@@ -46,6 +46,288 @@ p_loss = dinv.metric.PSNR(reduction=None)
 ssim = dinv.metric.SSIM(reduction=None)
 
 
+# --- Helper functions ----
+def _nested_config_value(args, section, key, default=None):
+    r"""
+    Read a flat argparse attribute OR a nested config value.
+    """
+
+    value = getattr(args, key, None)
+    if value is not None:
+        return value
+    section_value = getattr(args, section, None)
+    if section_value is not None:
+        if isinstance(section_value, dict):
+            return section_value.get(key, default)
+        return getattr(section_value, key, default)
+    paths = getattr(args, "paths", None)
+    if section == "paths" and paths is not None:
+        if isinstance(paths, dict):
+            return paths.get(key, default)
+        return getattr(paths, key, default)
+    return default
+
+
+def _format_mu_tag(mu):
+    r"""
+    Return a stable directory label, e.g. 1e-3 or 1e-4.
+    """
+
+    value = float(mu)
+    if value <= 0:
+        raise ValueError(f"mu_p3 must be > 0, got {mu!r}.")
+    return f"{value:.0e}".replace("e-0", "e-").replace("e+0", "e+")
+
+
+def _get_checkpoint_root(args):
+    r"""
+    Resolve exactly one checkpoint source; never fall back between sources.
+    """
+
+    source = _nested_config_value(args, "model", "checkpoint_source", "user")
+    source = str(source).strip().lower()
+
+    # ---- If the person using this repo want to train the model themselves ----
+    if source == "user":
+        configured_root = (
+            _nested_config_value(args, "paths", "ckpt_root")
+            or getattr(args, "user_checkpoint_root", None)
+            or getattr(args, "ckpt_root", None)
+        )
+        if configured_root is None:
+            base_dir = _nested_config_value(args, "paths", "base_dir", Path("."))
+            configured_root = Path(base_dir) / "training_runs"
+    
+    # ---- If the person using this repo want to use my pretrained checkpoints ----
+    elif source == "pretrained":
+        configured_root = (
+            _nested_config_value(args, "model", "pretrained_root")
+            or getattr(args, "pretrained_root", None)
+        )
+        if configured_root is None:
+            base_dir = _nested_config_value(args, "paths", "base_dir", Path("."))
+            configured_root = Path(base_dir) / "pretrained_models"
+    else:
+        raise ValueError(
+            f"Unknown checkpoint_source {source!r}. Expected 'user' or 'pretrained'."
+        )
+
+    root = Path(configured_root).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(
+            f"The selected {source!r} checkpoint root does NOT exist: {root}"
+        )
+    print(f"Checkpoint source: {source} | root: {root}", flush=True)
+    return source, root
+
+
+def _find_phase2_checkpoint(checkpoint_root, dataset_name, operation):
+    r"""
+    Find the latest phase 2 best checkpoint in the training directory layout.
+    Phase 2 save ckpt using timestamps.
+    """
+
+    phase2_dir = (
+        Path(checkpoint_root) / "phase2" / str(dataset_name)
+        / str(operation) / "ckpts"
+    )
+    if not phase2_dir.is_dir():
+        raise FileNotFoundError(
+            f"Phase 2 checkpoint directory not found: {phase2_dir}"
+        )
+
+    candidates = list(phase2_dir.glob("ckp_best.pth.tar"))
+    candidates.extend(phase2_dir.glob("*/ckp_best.pth.tar"))
+    if not candidates:
+        raise FileNotFoundError(
+            "No phase-2 ckp_best.pth.tar was found."
+        )
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def _find_phase3_checkpoint(checkpoint_root, operation, mu_p3):
+    r"""
+    Find the final combined Phase 3 checkpoint for the requested mu_p3.
+    Phase 3 save checkpoints with the regularization parameters logic.
+    """
+
+    if str(operation).lower() != "deblurring":
+        raise ValueError(
+            "Author-provided Phase 3 checkpoints are available only for Deblurring. "
+            f"Received operation={operation!r}. Use Phase 2 or train a Phase 3 model."
+        )
+    if mu_p3 is None:
+        raise ValueError("mu_p3 must be specified when use_model='p3'.")
+
+    mu_value = float(mu_p3)
+    tag = _format_mu_tag(mu_value)
+
+    phase3_dir = Path(checkpoint_root) / "phase3" / str(operation) / f"mu_{tag}"
+    checkpoint = phase3_dir / "best_models" / "best_models.pth.tar"
+    if not checkpoint.is_file():
+        raise FileNotFoundError(
+            f"Phase-3 checkpoint for mu_p3={mu_value:g} not found: {checkpoint}. "
+            "Expected the 'mu-specific' directory (for example, mu_1e-3 or mu_1e-4)."
+        )
+    return checkpoint
+
+def _find_pure_denoising_checkpoint(checkpoint_root, operation):
+    r"""
+    Find the best pure-denoising DRUNet checkpoint for an operation.
+    """
+
+    root = Path(checkpoint_root)
+
+    # ---- either train or use pretrained ----
+
+    pure_denoising_dirs = [
+        root / "pure_denoising" / str(operation) / "ckpts",
+        root / "training_runs" / "pure_denoising" / str(operation) / "ckpts",
+    ]
+
+    candidates = []
+    searched_dirs = []
+    for pure_denoising_dir in pure_denoising_dirs:
+        searched_dirs.append(pure_denoising_dir)
+        if not pure_denoising_dir.is_dir():
+            continue
+
+        candidates.extend(pure_denoising_dir.glob("ckp_best.pth.tar"))
+        candidates.extend(pure_denoising_dir.glob("*/ckp_best.pth.tar"))
+
+    if not candidates:
+        searched = "\\n".join(f"  - {directory}" for directory in searched_dirs)
+        raise FileNotFoundError(
+            "No pure-denoising ckp_best.pth.tar was found. Searched:\\n"
+            f"{searched}\\nExpected a checkpoint directly in a ckpts/ "
+            "directory or one level below it."
+        )
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+def _load_pure_denoiser_init(args):
+    r"""
+    Load pure-denoising DRUNet from the selected user/pretrained source.
+    """
+
+    source, checkpoint_root = _get_checkpoint_root(args)
+
+    operation = getattr(args, "operation", None)
+    
+    if operation is None:
+        operation = _nested_config_value(args, "experiments", "operation")
+    if operation is None:
+        raise ValueError(
+            "The evaluation configuration must define experiments.operation."
+        )
+
+    device = getattr(args, "device", None)
+    if device is None:
+        device = _nested_config_value(args, "execution", "device", "cpu")
+
+    n_channels = getattr(args, "n_channels", None)
+    if n_channels is None:
+        n_channels = _nested_config_value(args, "datasets", "n_channels")
+    if n_channels is None:
+        raise ValueError("n_channels must be defined to construct the DRUNet.")
+
+    nb = getattr(args, "nb", None)
+    if nb is None:
+        nb = _nested_config_value(args, "model", "nb")
+    if nb is None:
+        raise ValueError("model.nb must be defined to construct the DRUNet.")
+
+    checkpoint_file = _find_pure_denoising_checkpoint(
+        checkpoint_root, operation
+    )
+    print(
+        f"Loading pure-denoising checkpoint ({source}): {checkpoint_file}",
+        flush=True,
+    )
+
+    denoiser_init = dinv.models.DRUNet(
+        in_channels=int(n_channels),
+        out_channels=int(n_channels),
+        nc=(32, 64, 128, 256),
+        nb=int(nb),
+        device=device,
+        pretrained=None,
+    )
+    state = torch.load(
+        checkpoint_file, map_location=device, weights_only=True
+    )
+    if not isinstance(state, dict) or "state_dict" not in state:
+        raise KeyError(
+            f"Pure-denoising checkpoint {checkpoint_file} must contain "
+            "a 'state_dict' entry."
+        )
+
+    denoiser_init.load_state_dict(state["state_dict"], strict=True)
+    denoiser_init.eval()
+    return denoiser_init
+
+
+def _load_measurement_model(args, model):
+    r"""
+    Load the learned measurement denoiser from the selected checkpoint source.
+    This will save some times define all of loading in each comparison subfunctions.
+    """
+
+    source, checkpoint_root = _get_checkpoint_root(args)
+    phase = str(_nested_config_value(args, "model", "use_model", "p2")).lower()
+    device = getattr(args, "device", None)
+    if device is None:
+        device = _nested_config_value(args, "execution", "device", "cpu")
+    operation = getattr(args, "operation", None)
+    if operation is None:
+        operation = _nested_config_value(args, "experiments", "operation")
+    if operation is None:
+        raise ValueError("The evaluation configuration must define experiments.operation.")
+
+    if phase == "p2":
+        dataset_name = _nested_config_value(args, "datasets", "dataset_name", "DIV2K")
+        checkpoint_file = _find_phase2_checkpoint(
+            checkpoint_root, dataset_name, operation
+        )
+        print(f"Loading Phase 2 checkpoint ({source}): {checkpoint_file}", flush=True)
+        state = torch.load(checkpoint_file, map_location=device, weights_only=True)
+        if not isinstance(state, dict) or "state_dict" not in state:
+            raise KeyError(
+                f"Phase 2 checkpoint {checkpoint_file} must contain a 'state_dict' entry."
+            )
+        model_state = state["state_dict"]
+
+    elif phase == "p3":
+        mu_p3 = _nested_config_value(args, "model", "mu_p3")
+        if mu_p3 is None:
+            mu_p3 = getattr(args, "mu_p3", None)
+        if mu_p3 is None:
+            raise ValueError("mu_p3 must be specified when use_model='p3'.")
+        if source == "pretrained" and float(mu_p3) not in (1e-3, 1e-4):
+            raise ValueError(
+                "Pretrained Phase 3 checkpoints are available only for "
+                "mu_p3=1e-3 and mu_p3=1e-4."
+            )
+        checkpoint_file = _find_phase3_checkpoint(
+            checkpoint_root, operation, mu_p3
+        )
+        print(f"Loading Phase 3 checkpoint ({source}): {checkpoint_file}", flush=True)
+        state = torch.load(checkpoint_file, map_location=device, weights_only=True)
+        scaled = bool(_nested_config_value(args, "model", "scaled_p3", False))
+        model_key = "best_model_p3_scaled" if scaled else "best_model_p3"
+        if not isinstance(state, dict) or model_key not in state:
+            raise KeyError(
+                f"Phase 3 checkpoint {checkpoint_file} does not contain {model_key!r}."
+            )
+        model_state = state[model_key]
+
+    else:
+        raise ValueError(
+            f"Unknown use_model {phase!r}. Expected 'p2' or 'p3'."
+
+    model.load_state_dict(model_state, strict=True)
+    return model
+
+
 def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, physics, model,
                        save_dir, p2 = None, regularized=True, plot_results=False, 
                        x0_compare=True, example_dataloader=None, denoiser = None):
@@ -71,8 +353,6 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
     total_psnr = 0.0
     total_ssim = 0.0
     total_lpips = 0.0
-
-    # We SHOULD plot out the convergence results and demonstrate them as line + std for all methods, thus i need to modify this as well
     all_error = []
 
 
@@ -88,8 +368,6 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
             # For the no learning method, we consider the reconstruction with adjoint operator
             no_learnings_psnr.append(p_loss(physics.A_adjoint(y_batch), xt_batch).item())
             no_learnings_ssim.append(ssim(physics.A_adjoint(y_batch), xt_batch).item())
-
-            prior = dinv.optim.Tikhonov() # For this first experiment, we compare with respect to fixed object prior for THE INIT ONLY!
             
             # Initialization
             x0 = physics.A_adjoint(y_batch) 
@@ -101,7 +379,7 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
 
            
             if args.n_channels == 1:
-                        # If we are dealing with grayscaled images, then we simply repeat the channels into three channels and feed it to the LPIPS metric
+                # If we are dealing with grayscaled images, then we simply repeat the channels into three channels and feed it to the LPIPS metric
                 rec_rep = rec_batch.repeat(1, 3, 1, 1).to(args.device)
                 x_batch_rep = xt_batch.repeat(1, 3, 1, 1).to(args.device)
                 no_learnings_batch_rep = physics.A_adjoint(y_batch).repeat(1, 3, 1, 1).to(args.device)
@@ -120,21 +398,18 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
 
             torch.save(rec_batch.detach().cpu(), save_path)
 
-            #all_reconstructions.append(rec_batch)
             all_psnr.append(psnr_batch)
             all_ssim.append(ssim_batch)
             all_lpips.append(lpips_batch)
             all_error.append(error_batch) # Note that the error per batches are PNSR 
             
-        # Now save the errors for later use hihi
+        # ---- Now save the errors for later use ----
         all_error_tensor = torch.stack(all_error)
         save_dir_error = SAVE_DIR / "Error"
         save_dir_error.mkdir(parents=True, exist_ok=True)
         save_path_error = save_dir_error/ "error_verlauf.pt"
         torch.save(all_error_tensor, save_path_error)
 
-            
-        #final_res = torch.cat(all_reconstructions, dim = 0)
         final_psnr = torch.tensor(all_psnr)
         final_ssim = torch.tensor(all_ssim)
         final_lpips = torch.tensor(all_lpips)
@@ -142,8 +417,7 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
         no_learnings_ssim = torch.tensor(no_learnings_ssim)
         no_learnings_lpips = torch.tensor(no_learnings_lpips)
 
-        # Compute the statistics
-        # averaged PSNR, SSIM of reconstructions
+        # ---- Compute the statistics ----
         average_psnr = final_psnr.mean().item()
         std_psnr = final_psnr.std().item()
         average_ssim = final_ssim.mean().item()
@@ -151,7 +425,7 @@ def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, phy
         average_lpips = final_lpips.mean().item()
         std_lpips = final_lpips.std().item()    
 
-        # averaged PSNR, SSIM of no learning reconstructions
+        # ---- averaged PSNR, SSIM of no learning reconstructions ----
         average_no_psnr = no_learnings_psnr.mean().item()
         std_no_psnr = no_learnings_psnr.std().item()
         average_no_ssim = no_learnings_ssim.mean().item()
@@ -234,7 +508,6 @@ def comparision_Poisson(args, alpha, num_iter, num_subit, physics, bkg,
             xt_batch = xt_batch.to(args.device)
             y_batch = y_batch.to(args.device)
 
-            prior = dinv.optim.Tikhonov() # For this first experiment, we compare with respect to fixed object prior
             # Initialization
             x0 = physics.A_adjoint(y_batch)
             rec_batch, error_batch = Poisson_ADMM(args, x0=x0, y=y_batch, num_iter=num_iter,
@@ -249,12 +522,10 @@ def comparision_Poisson(args, alpha, num_iter, num_subit, physics, bkg,
             all_psnr.append(psnr_batch)
             all_ssim.append(ssim_batch)
 
-
-        #final_res = torch.cat(all_reconstructions, dim = 0)
         final_psnr = torch.tensor(all_psnr)
         final_ssim = torch.tensor(all_ssim)
 
-        # Compute the statistics
+        # ---- Compute the statistics ----
         average_psnr = final_psnr.mean().item()
         std_psnr = final_psnr.std().item()
         average_ssim = final_ssim.mean().item()
@@ -347,7 +618,6 @@ def run_comparison_ADMM(args):
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.factor}" / args.method).resolve()
     elif args.operation == "CT":
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.num_angles}_Angles" / args.method).resolve()
-    elif args.operation == ""
     else:
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method).resolve()
 
@@ -357,58 +627,8 @@ def run_comparison_ADMM(args):
 
     our_model = bms.build_final_model(args, args.n_channels) 
 
-    if args.use_model == "p2":
-    # Load the best checkpoint from phase 2
-        ckpt_root = (
-        args.base_dir
-        / "training_runs"
-        / "phase2"
-        / args.dataset_name
-        / args.operation
-        / "ckpts"
-    )
-    best_ckpts = list(ckpt_root.glob("ckp_best.pth.tar"))
-
-    if not best_ckpts:
-        best_ckpts = list(ckpt_root.glob("*/ckp_best.pth.tar"))
-    if not best_ckpts:
-        raise FileNotFoundError(
-            f"No training ckp_best.pth.tar found under {ckpt_root}."
-        )
-    ckpt_file = max(best_ckpts, key = lambda path: path.stat().st_mtime)
-    print(f"loading checkpoint: {ckpt_file}", flush=True)
-    state = torch.load(ckpt_file, map_location=args.device, weights_only=True)
-
-    if "state_dict" not in state:
-        raise KeyError(f"Phase-2 checkpoint {ckpt_file} has NO 'state_dict' entry!") 
-    model_state  = state["state_dict"]   
-
-
-    elif args.use_model == "p3":
-    # Load the best checkpoint from phase 3
-        ckpt_file = (
-        args.base_dir
-        / "training_runs"
-        / "phase3"
-        / args.operation
-        / "best_models"
-        / "best_models.pth.tar"
-    )
-        if not ckpt_file.is_file():
-            raise FileNotFoundError(f"Phase 3 checkpoint NOT found: {ckpt_file}")
-        print(f"Loading checkpoint: {ckpt_file}", flush=True)
-        state = torch.load(ckpt_file, map_location=args.device, weights_only=True)
-
-        if "best_model_p3" not in state:
-            raise KeyError(
-                f"Phase 3 checkpoint {ckpt_file} has NO 'best_model_p3' entry."
-            )
-        model_state = state["best_model_p3")
-    else:
-        raise ValueError(f"Unknown model selection: {args.use_model}")
-    
     # ---- load best model ----
-    our_model.load_state_dict(model_state)
+    our_model = _load_measurement_model(args, our_model)
 
 
     # Since we mainly used GSDRUNet, we simply download it the pretrained models from the torch server
@@ -424,7 +644,7 @@ def run_comparison_ADMM(args):
         scale2_range = np.arange(*args.scale2_range)
         sigma2_range = np.arange(*args.sigma2_range)
 
-        # NEW: Now fine-tune the parameters of the measurement denoiser and the pretrained denoiser on the validation set TOGETHER
+        # Now fine-tune the parameters of the measurement denoiser and the pretrained denoiser on the validation set TOGETHER
         best_scale1, best_sigma1, best_scale2, best_sigma2 = find_best_param_2(args, num_iter = args.num_iter, num_subit=args.num_subit, val_dataloader=data_dict['val_dataloader'],
                                                       physics=data_dict['physics_eval'], scale2_range=scale2_range, sigma2_range=sigma2_range, scale1_range=scale1_range, sigma1_range=sigma1_range,
                                                        denoiser = denoiser,  our_model=our_model)
@@ -456,7 +676,6 @@ def run_comparison_ADMM(args):
 def run_comparison_conventional(args):
     # Building data block
     noise_param = args.sigma if args.noise_mode in ["Gaussian", "Rician"] else args.gain if args.noise_mode == "Poisson" else args.N0
-    #save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}").resolve() 
     
     if args.operation == "Deblurring":
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}" / args.method).resolve()
@@ -470,26 +689,16 @@ def run_comparison_conventional(args):
     data_dict = data.build_data_measurement(args, phase = "phase2", apply_A=False, save_dir=save_dir_data)
 
     print(f"Testing method {args.iteration_type} with {args.conv_prior_mode} Prior and {args.fidelity_mode} Fidelity for {args.operation} task with {args.noise_mode} of noise level {noise_param:.3f}")
+    
     # Generate needed mathemaical terms for the conventional methods
     data_fidelity = build_data_fidelity(args)
     prior = build_prior(args)
     denoiser = build_denoiser(args)
 
     save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method / args.conv_prior_mode / args.iteration_type).resolve()
+    
     if args.denoised_init:
-        denoiser_init = dinv.models.DRUNet(in_channels = args.n_channels,
-                        out_channels = args.n_channels,
-                        nc = (32, 64, 128, 256), # Only take half numbers of intermediate channels for simplicity
-                        nb = args.nb,   # Only 2 intermediate Residual block (instead of 4)
-                        device = args.device,
-                        pretrained = None)
-        
-        ckpt_root_init = args.base_dir/"training_runs"/"training_runs"/ "pure_denoising"/ args.operation / "ckpts"
-        best_ckpts_init = list(ckpt_root_init.glob("*/ckp_best.pth.tar"))
-        ckpt_file_init = max(best_ckpts_init, key=lambda p: p.stat().st_mtime)
-
-        state_init = torch.load(ckpt_file_init, map_location=args.device, weights_only=True)
-        denoiser_init.load_state_dict(state_init["state_dict"], strict=True)
+        denoiser_init = _load_pure_denoiser_init(args)
 
         noise_lvl_range = np.arange(*args.noise_lvl_range)
         best_sigma = sub_find_best_sigma(args, denoiser_init, data_dict['physics_eval'], data_dict['val_dataloader'], noise_lvl_range)
@@ -543,11 +752,11 @@ def run_comparison_conventional(args):
         
 def run_comparison_IDBP(args):
     
-    # Building data block
+    # ---- Building data block ----
     kernel = data.build_kernel(args)
     n_split = [args.n_train_images, args.n_val_images, args.n_test_images]
     noise_param = args.sigma if args.noise_mode in ["Gaussian", "Rician"] else args.gain if args.noise_mode == "Poisson" else args.N0
-    #save_dir_data = (args.base_dir / "measurements" / args.operation / "IDBP" / f"{args.noise_mode}_noise" / f"{noise_param:.2f}").resolve() 
+    
     if args.operation == "Deblurring":
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}" / args.method).resolve()
     elif args.operation == "Superresolution":
@@ -558,7 +767,7 @@ def run_comparison_IDBP(args):
         save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method).resolve()
     
     data_dict = data.build_data_measurement(args, phase = "phase2", apply_A=False, save_dir=save_dir_data)
-    #data_dict= data.get_data_with_noise(noise_model, physics, train_dataset, test_dataset, val_dataset, n_split, args.batch_size, save_dir_data, args.device, args.num_workers, example_dataset = True)
+
     denoiser = build_denoiser(args)
 
     if args.operation == "Deblurring":
@@ -572,7 +781,8 @@ def run_comparison_IDBP(args):
 
     if args.operation == "Deblurring" and args.method == "IDBP":
         ft = find_best_epsilon(args, kernel=kernel, dataloader=data_dict['val_dataloader'], denoiser=denoiser, physics=data_dict['physics_eval'], delta = 1.)
-        # Note: I made a mistake here, since autotuned_IDBP only need 1 param, so we fixed delta here, as suggested in the paper
+        # ---- As suggested in the paper, we fixed delta and fine-tune only one parameter
+        
         model_IDBP = Autotuned_IDBP(args, h = kernel,physics=data_dict['physics_eval'], denoiser = denoiser, delta = 1.0)
 
         result = model_IDBP.test(data_dict['test_dataloader'], save_dir=save_dir_results, sigma = ft['best_sigma'],
@@ -588,33 +798,28 @@ def run_comparison_IDBP(args):
 
 
 def run_comparison_Rician(args):
-    # Building data block
+    # ---- Building data block ----
     noise_param = args.sigma
-    #save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.blur_type}").resolve() 
-    
-    # No data saving complication here, since Rician+TV is only used for CT reconstruction, so we simply save the data in the folder of the method
-    #save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method).resolve()
+
     save_dir_data = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / f"{args.num_angles}_Angles" / args.method).resolve()
 
     data_dict = data.build_data_measurement(args, phase = "phase2", apply_A=False, save_dir=save_dir_data)
 
     print(f"Testing method Rician Fidelity with TV Prior and {args.fidelity_mode} Fidelity for {args.operation} task with {args.noise_mode} of noise level {noise_param:.3f}")
-    # Generate needed mathemaical terms for the conventional methods
 
-    # To avoid having to define to many parameters, simply reuse this!
+    # ---- To avoid having to define to many parameters, simply reuse this! ----
     alpha_range = np.arange(*args.alpha_range)
     max_iter = args.rician_max_iter
     num_subit = args.rician_num_subit
 
-    # fine-tune
+    # ---- fine-tune ----
     best_params = find_best_param_rician(alpha_range, max_iter=args.rician_max_iter, num_subit=args.rician_num_subit, val_dataloader=data_dict['val_dataloader'], physics=data_dict['physics_eval'], device = args.device)
-    # Test
+    # ---- Test ----
     results = best_alpha_eval(alpha=best_params['best_alpha'], max_iter=max_iter, num_subit=num_subit, test_dataloader=data_dict['test_dataloader'], physics=data_dict['physics_eval'], device = args.device)
     return results
 
 
 # ---- FOR CODED DIFFRACTION ----
-
 def build_data_CD(args, save_dir=None, denoiser_init=None, sigma=None, B =None):
     train_transform, test_transform = build_transforms(args)
     train_dataset, test_dataset, val_dataset = build_base_data(
@@ -658,24 +863,19 @@ def build_data_CD(args, save_dir=None, denoiser_init=None, sigma=None, B =None):
 
     got_lock = False
     
-    # 1. Wait until generation is officially marked as 'done'
     while not done_file.exists():
         try:
-            # 2. Try to become the generating process
             lock_dir.mkdir()
             got_lock = True
-            break  # We got the lock, exit the waiting loop!
+            break 
         except FileExistsError:
-            # Another Slurm task is actively generating. Wait patiently.
             time.sleep(5)
 
     if got_lock:
         try:
-            # 3. Clean up any corrupted files from previous crashed runs
             if eval_save_dir.exists():
                 shutil.rmtree(eval_save_dir)
 
-            # 4. Safely generate the dataset
             eval_dataset_path = dinv.datasets.generate_dataset(
                 train_dataset=None,
                 test_dataset=test_dataset,
@@ -689,14 +889,11 @@ def build_data_CD(args, save_dir=None, denoiser_init=None, sigma=None, B =None):
                 overwrite_existing=True,
             )
             
-            # 5. Mark as 100% finished ONLY after successful generation
             done_file.touch()
         finally:
-            # 6. ALWAYS release the lock, even if this task crashes
             if lock_dir.exists():
                 lock_dir.rmdir()
 
-    # The dataset is guaranteed to be fully written and uncorrupted here
     if args.denoise_init and denoiser_init is not None and sigma is not None:
         test_dataset = DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset(path=eval_dataset_path, split= "test", transform = None), denoiser_init, sigma, args.device)
         val_dataset = DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset(path=eval_dataset_path, split = 'val', transform = None), denoiser_init, sigma, args.device)
@@ -721,17 +918,17 @@ def build_data_CD(args, save_dir=None, denoiser_init=None, sigma=None, B =None):
 def compare_MADMM(args):
     blocks = build_data_CD(args)
 
-    # Save the most important things out first
+    # ---- Save the most important things out first ----
     B=blocks["B"]
     physics = blocks["physics"]
     val_dataset=blocks["val_dataset"]
     test_dataset=blocks["test_dataset"]
 
-    # Fine-tune the parameters
+    # ---- Fine-tune the parameters ----
     scale_range = np.arange(*args.scale_MADMM_range)
     sigma_range = np.arange(*args.sigma_MADMM_range)
     
-    # This will be shared with the normal PnP
+    # ---- This will be shared with the normal PnP ----
     num_it = args.num_it_ADMM
     num_subit = args.num_subit_ADMM
     num_init = args.num_init_ADMM
@@ -739,20 +936,11 @@ def compare_MADMM(args):
     n_channel = 1 # Since we denoise the measurements in each rep, it is fine to hard code it here
     our_model = bms.build_final_model(args, n_channel) 
 
-    ckpt_root = args.base_dir/"training_runs"/ "phase2" / "DIV2K" / args.operation / "ckpts"
-    best_ckpts = list(ckpt_root.glob("*/ckp_best.pth.tar"))
-    ckpt_file = max(best_ckpts, key=lambda p: p.stat().st_mtime)
-    
-    state = torch.load(ckpt_file, map_location=args.device, weights_only=True)
-    our_model.load_state_dict(state["state_dict"])
+    # ---- Load model more compactly :) ----
+    our_model = _load_measurement_model(args, our_model)
 
-
-    #if args.mask_type != "random":
-    #    regularized = True
     alpha_range = np.arange(*args.alpha_MADMM_range)
-    #else:
     regularized = True
-    #alpha_range = np.arange(1.0, 2.0, 1.0) # only one valued, but will not hurt anything
 
     if not args.skip_tuning:
         best_params = ADMM_CD.tune_reg(args, alpha_range, num_it, num_subit, scale_range, sigma_range, val_dataset, physics, B=B,our_model=our_model,regularized=regularized)
@@ -769,31 +957,26 @@ def compare_MADMM(args):
 def compare_ADMM(args):
     blocks = build_data_CD(args)
 
-    # Save the most important things out first
+    # ---- Save the most important things out first ----
     B=blocks["B"]
     physics = blocks["physics"]
     val_dataset=blocks["val_dataset"]
     test_dataset=blocks["test_dataset"]
     
-    # Note that different from MADMM, we have to build denoiser here
+    # ---- Note that different from MADMM, we have to build denoiser here ----
     denoiser = build_denoiser(args)
 
-    # Fine-tune the parameters
+    # ---- Fine-tune the parameters ----
     scale_range = np.arange(*args.scale_ADMM_range)
     sigma_range = np.arange(*args.sigma_ADMM_range)
     
-    # This will be shared with the normal PnP
+    # ---- This will be shared with the normal PnP ----
     num_it = args.num_it_ADMM
     num_subit = args.num_subit_ADMM
     num_init = args.num_init_ADMM
 
-    #if args.mask_type != "random":
-    #    regularized = True
-    #    alpha_range = np.arange(*args.alpha_ADMM_range)
-    #else:
     regularized = True
     alpha_range = np.arange(*args.alpha_ADMM_range)
-    #alpha_range = np.arange(1.0, 2.0, 1.0)
 
     if not args.skip_tuning:
         best_params = PnP_CD.tune_reg(args, alpha_range, num_it, num_subit, scale_range, sigma_range, val_dataset, B, tol=1e-6, denoiser=denoiser, regularized=regularized)
@@ -810,13 +993,13 @@ def compare_ADMM(args):
 def compare_AF(args):
     blocks = build_data_CD(args)
 
-    # Save the most important things out first
+    # ---- Save the most important things out first ----
     B=blocks["B"]
     physics = blocks["physics"]
     val_dataset=blocks["val_dataset"]
     test_dataset=blocks["test_dataset"]
     
-    # This will be shared with the normal PnP
+    # ---- This will be shared with the normal PnP ----
     num_it = args.num_it_AF
     num_init = args.num_init_AF
 
@@ -828,25 +1011,13 @@ def compare_AF(args):
     
     
     if args.denoise_init:
-        denoiser_init = dinv.models.DRUNet(in_channels = args.n_channels,
-                        out_channels = args.n_channels,
-                        nc = (32, 64, 128, 256), # Only take half numbers of intermediate channels for simplicity
-                        nb = args.nb,   # Only 2 intermediate Residual block (instead of 4)
-                        device = args.device,
-                        pretrained = None)
-        
-        ckpt_root_init = args.base_dir/"training_runs"/"training_runs"/ "pure_denoising"/ args.operation / "ckpts"
-        best_ckpts_init = list(ckpt_root_init.glob("*/ckp_best.pth.tar"))
-        ckpt_file_init = max(best_ckpts_init, key=lambda p: p.stat().st_mtime)
-
-        state_init = torch.load(ckpt_file_init, map_location=args.device, weights_only=True)
-        denoiser_init.load_state_dict(state_init["state_dict"], strict=True)
+        denoiser_init = _load_pure_denoiser_init(args)
 
         noise_lvl_range = np.arange(*args.noise_lvl_range)
         best_sigma = sub_find_best_sigma(args, denoiser_init, blocks['physics'], blocks['val_dataloader'], noise_lvl_range)
     
         denoised_data_path = (args.base_dir / "measurements" / args.dataset_name / args.operation / f"train{args.img_size}_test{args.img_size_test}_mask{args.mask_type}_gain{args.gain:.2f}_noise{args.noise_mode}" / "Eval" / f"denoised_sigma{best_sigma:.4f}.h5").resolve()
-        # Note: i reused the SAME masks from the PRE-DENOISED ERA to remain consistent!
+        # ---- Note: Reuse the SAME masks from the PRE-DENOISED process to remain consistent! ----
         blocks = build_data_CD(args, save_dir=denoised_data_path, denoiser_init=denoiser_init, sigma=best_sigma, B=B)
         val_dataset=blocks["val_dataset"]
         test_dataset=blocks["test_dataset"]
