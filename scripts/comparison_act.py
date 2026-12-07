@@ -148,15 +148,11 @@ def _find_phase2_checkpoint(checkpoint_root, dataset_name, operation):
     return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
-def _find_phase3_checkpoint(checkpoint_root, operation, mu_p3):
-    r"""
-    Find the final combined Phase 3 checkpoint for the requested mu_p3.
-    Phase 3 save checkpoints with the regularization parameters logic.
-    """
+def _find_phase3_checkpoint(checkpoint_root, operation, mu_p3, *, scaled=False):
 
     if str(operation).lower() != "deblurring":
         raise ValueError(
-            "Author-provided Phase 3 checkpoints are available only for Deblurring. "
+            "Pretrained checkpoint for 3rd phase is available only for Deblurring. "
             f"Received operation={operation!r}. Use Phase 2 or train a Phase 3 model."
         )
     if mu_p3 is None:
@@ -165,14 +161,29 @@ def _find_phase3_checkpoint(checkpoint_root, operation, mu_p3):
     mu_value = float(mu_p3)
     tag = _format_mu_tag(mu_value)
 
-    phase3_dir = Path(checkpoint_root) / "phase3" / str(operation) / f"mu_{tag}"
-    checkpoint = phase3_dir / "best_models" / "best_models.pth.tar"
-    if not checkpoint.is_file():
-        raise FileNotFoundError(
-            f"Phase-3 checkpoint for mu_p3={mu_value:g} not found: {checkpoint}. "
-            "Expected the 'mu-specific' directory (for example, mu_1e-3 or mu_1e-4)."
-        )
-    return checkpoint
+    phase3_dir = Path(checkpoint_root) / "phase3" / str(operation)
+    mu_dir = phase3_dir / f"mu_{tag}"
+    combined = mu_dir / "best_models" / "best_models.pth.tar"
+    if combined.is_file():
+        return combined
+
+    # Phase 3 checkpoint: Look for scale-1 weights inside the selected mu directory.
+    nested = mu_dir / "ckpt_best.pth.tar"
+    flat = phase3_dir / f"{tag}.pth.tar"
+    standalone = nested if nested.is_file() else flat
+    if standalone.is_file():
+        if scaled:
+            raise ValueError(
+                f"Standalone Phase 3 checkpoint {standalone} contains unscaled weights. "
+                f"Set model.scaled_p3 to false or provide {combined}."
+            )
+        return standalone
+
+    expected = str(combined) if scaled else f"{combined}, {nested}, or {flat}"
+    raise FileNotFoundError(
+        f"No Phase 3 checkpoint found for mu_p3={mu_value:g}. Expected {expected}."
+    )
+
 
 def _find_pure_denoising_checkpoint(checkpoint_root, operation):
     r"""
@@ -321,18 +332,24 @@ def _load_measurement_model(args, model):
                 "Pretrained Phase 3 checkpoints are available only for "
                 "mu_p3=1e-3 and mu_p3=1e-4."
             )
+        scaled = bool(_nested_config_value(args, "model", "scaled_p3", False))
         checkpoint_file = _find_phase3_checkpoint(
-            checkpoint_root, operation, mu_p3
+            checkpoint_root, operation, mu_p3, scaled=scaled,
         )
         print(f"Loading Phase 3 checkpoint ({source}): {checkpoint_file}", flush=True)
         state = torch.load(checkpoint_file, map_location=device, weights_only=True)
-        scaled = bool(_nested_config_value(args, "model", "scaled_p3", False))
-        model_key = "best_model_p3_scaled" if scaled else "best_model_p3"
-        if not isinstance(state, dict) or model_key not in state:
-            raise KeyError(
-                f"Phase 3 checkpoint {checkpoint_file} does not contain {model_key!r}."
-            )
-        model_state = state[model_key]
+        if not isinstance(state, dict):
+            raise TypeError(f"Phase 3 checkpoint {checkpoint_file} must contain a state dictionary.")
+
+        if checkpoint_file.name == "best_models.pth.tar":
+            model_key = "best_model_p3_scaled" if scaled else "best_model_p3"
+            if model_key not in state:
+                raise KeyError(
+                    f"Phase 3 checkpoint {checkpoint_file} does not contain {model_key!r}."
+                )
+            model_state = state[model_key]
+        else:
+            model_state = state.get("best_model_p3", state.get("state_dict", state))
 
     else:
         raise ValueError(
