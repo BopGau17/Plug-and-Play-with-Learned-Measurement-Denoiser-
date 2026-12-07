@@ -12,6 +12,27 @@ p_loss = dinv.metric.PSNR(max_pixel=None)
 m_loss = dinv.metric.SSIM()
 s_loss = dinv.metric.SNR()
 
+
+def spectral_init(args, y, B, num_iter = 100):
+  spec_norm = np.sqrt(4*args.img_size_test**2)
+  y_int = y**2
+  lamb = args.img_size_test * (y.sum() / spec_norm)
+  m = y.shape[-1]*y.shape[-2]*y.shape[1]
+
+  # Initialize vector for Power iteration
+  z0 = torch.rand_like(B.adjoint(y), dtype=torch.complex64)
+  z0 = z0 / torch.linalg.norm(z0)
+  z0 = z0.to(args.device)
+
+  for _ in range(num_iter):
+    Az = y* (B.linear_forward(z0))
+    z0 = B.adjoint(Az)
+    z0 = z0 / torch.linalg.norm(z0) * 1/m
+
+  # since deepinv gives back intensity instead of amplitude, we need to squared it back, this is the first step in the Alg.1 of the original paper
+  init = z0 * torch.sqrt(lamb)
+  return init
+
 def complex_sign(z, eps = 1e-12):
     absz = torch.abs(z)
     return torch.where(absz > eps, z / absz, torch.zeros_like(z))

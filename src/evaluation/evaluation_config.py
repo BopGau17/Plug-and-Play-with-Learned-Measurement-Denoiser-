@@ -7,6 +7,7 @@ from omegaconf import OmegaConf
 from types import SimpleNamespace
 from copy import deepcopy
 
+
 def load_evaluation_config(config_path):
     r"""
     Load an OmegaConf YAML file and resolve interpolations.
@@ -21,7 +22,7 @@ def load_evaluation_config(config_path):
 
 def _evaluation_namespace(value):
     r"""
-    Recursively convert YAML dictionaries into attribute-accessible objects.
+    Recursively convert YAML dictionaries to attribute-accessible objects.
     """
 
     if isinstance(value, dict):
@@ -32,21 +33,24 @@ def _evaluation_namespace(value):
         return [_evaluation_namespace(item) for item in value]
     return value
 
+
 def _evaluation_json_safe(value):
     r"""
     Convert common NumPy/PyTorch values into JSON-serializable values.
     """
 
     if isinstance(value, dict):
-        return {str(key): _evaluation_json_safe(item) for key, item in value.items()}
+        return {
+            str(key): _evaluation_json_safe(item)
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return [_evaluation_json_safe(item) for item in value]
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, torch.Tensor):
-        if value.numel() == 1:
-            return value.detach().cpu().item()
-        return value.detach().cpu().tolist()
+        value = value.detach().cpu()
+        return value.item() if value.numel() == 1 else value.tolist()
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
@@ -55,9 +59,10 @@ def _evaluation_json_safe(value):
         return value
     return repr(value)
 
+
 def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
     r"""
-    Build the hybrid config expected by the current data/model builders.
+    Build the legacy argument namespace used by the Table 2 routines.
     """
 
     config = deepcopy(config_dict)
@@ -66,9 +71,8 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
     config["model"].setdefault("pretrained_root", "./pretrained_models")
 
     args = _evaluation_namespace(config)
-
-    args.method = method
-    args.run_label = run_label
+    args.method = str(method)
+    args.run_label = str(run_label)
     args.base_dir = Path(args.paths.base_dir).expanduser()
     args.out_dir = Path(args.paths.out_dir).expanduser()
     args.device = str(args.execution.device)
@@ -102,7 +106,6 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
     args.J = int(getattr(args.datasets, "J", 4))
     args.compare_init = False
 
-    # ---- MPnP method comparison ----
     mpnp = args.MPnP
     for key in (
         "scale1_range", "sigma1_range", "scale2_range", "sigma2_range",
@@ -111,7 +114,6 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
         setattr(args, key, getattr(mpnp, key))
     args.prior_mode = overrides.get("prior_mode") if overrides else None
 
-    # ---- Conventional settings (L2 and Poisson) ----
     conventional = args.Conventional
     for key in (
         "iteration_type", "fidelity_mode", "conv_prior_mode", "pretrained_type",
@@ -119,9 +121,10 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
         "noise_lvl_range",
     ):
         setattr(args, key, getattr(conventional, key))
-    args.denoised_init = bool(overrides.get("denoised_init", False)) if overrides else False
+    args.denoised_init = (
+        bool(overrides.get("denoised_init", False)) if overrides else False
+    )
 
-    # ---- IDBP settings ----
     idbp = args.IDBP
     for key in (
         "idbp_max_iter", "idbp_max_iter_ft", "idbp_delta_step",
@@ -140,31 +143,28 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
     if overrides:
         for key, value in overrides.items():
             setattr(args, key, value)
-
     return args
 
-def _table2_run_specs(config_dict):
-    r"""
-    Expand only method-specific categorical choices.
-    """
 
+def _table2_run_specs(config_dict):
+    """Expand method-specific categorical choices for Table 2."""
     experiments = config_dict["experiments"]
     noise = config_dict["noise"]
     methods = experiments["methods"]
-    gains = noise["gain"]
 
-    for gain in gains:
+    for gain in noise["gain"]:
         for method in methods:
             method_name = str(method).strip()
             if method_name == "MADMM":
-                prior_modes = config_dict["MPnP"]["prior_mode"]
-                for prior_mode in prior_modes:
-                    label = f"MADMM_prior-{prior_mode}"
-                    yield method_name, float(gain), label, {"prior_mode": prior_mode}
-
+                for prior_mode in config_dict["MPnP"]["prior_mode"]:
+                    yield (
+                        method_name,
+                        float(gain),
+                        f"MADMM_prior-{prior_mode}",
+                        {"prior_mode": prior_mode},
+                    )
             elif method_name == "IDBP":
                 yield method_name, float(gain), "IDBP", {}
-
             elif method_name == "Conventional":
                 conventional = config_dict["Conventional"]
                 for fidelity in conventional["fidelity_mode"]:
@@ -181,20 +181,36 @@ def _table2_run_specs(config_dict):
                             }
             else:
                 raise ValueError(
-                    f"Unsupported Table comparison method {method_name!r}. "
+                    f"Unsupported Table 2 method {method_name!r}. "
                     "Supported methods are MADMM, IDBP, and Conventional."
                 )
 
 
+def _normalize_cdp_config(config_dict):
+    r"""
+    Normalize known Table 3 YAML spelling/pluralization variants.
+    """
+    config = deepcopy(config_dict)
+    experiments = config.setdefault("experiments", {})
+    if "methods" not in experiments and "method" in experiments:
+        experiments["methods"] = experiments["method"]
+
+    if "model" not in config and "models" in config:
+        config["model"] = config["models"]
+
+    af = config.setdefault("AF", {})
+    if "regularized_AF" not in af and "regularize_AF" in af:
+        af["regularized_AF"] = af["regularize_AF"]
+
+    return config
 
 
-# -------- For the Table 3: CodedDiffraction --------
 def _build_cdp_args(config_dict, method, gain, run_label, overrides=None):
     r"""
-    Build the args for the third table.
+    Build the legacy argument namespace used by the Table 3 CDP routines.
     """
 
-    config = deepcopy(config_dict)
+    config = _normalize_cdp_config(config_dict)
     config.setdefault("noise", {})["gain"] = float(gain)
     args = _evaluation_namespace(config)
 
@@ -222,12 +238,13 @@ def _build_cdp_args(config_dict, method, gain, run_label, overrides=None):
     args.gain = float(args.noise.gain)
     args.nb = int(args.model.nb)
     args.use_model = str(args.model.use_model)
-    args.checkpoint_source = str(getattr(args.model, "checkpoint_source", "user"))
+    args.checkpoint_source = str(
+        getattr(args.model, "checkpoint_source", "user")
+    )
     args.pretrained_root = Path(
         getattr(args.model, "pretrained_root", "./pretrained_models")
     ).expanduser()
 
-    # CDP measurement model settings.
     mpnp = args.MPnP
     args.scale_MADMM = float(mpnp.scale_MADMM)
     args.sigma_MADMM = float(mpnp.sigma_MADMM)
@@ -239,36 +256,35 @@ def _build_cdp_args(config_dict, method, gain, run_label, overrides=None):
     args.tol = float(mpnp.tol)
     args.skip_tuning = False
 
-    # AF settings. Optional values are copied only if explicitly present.
     af = args.AF
-    for key in (
-        "num_init_AF", "num_it_AF", "tol_AF", "regularized_AF",
-        "alpha_AF_range", "noise_lvl_range",
-    ):
-        if hasattr(af, key):
-            setattr(args, key, getattr(af, key))
-    if hasattr(af, "denoise_init"):
-        args.denoise_init = bool(
-            overrides.get("denoise_init", False) if overrides else False
-        )
+    args.num_it_AF = int(af.num_it_AF)
+    args.regularized_AF = bool(af.regularized_AF)
+    if hasattr(af, "alpha_AF_range"):
+        args.alpha_AF_range = list(af.alpha_AF_range)
+    if hasattr(af, "num_init_AF"):
+        args.num_init_AF = int(af.num_init_AF)
+    if hasattr(af, "tol_AF"):
+        args.tol_AF = float(af.tol_AF)
+    if hasattr(af, "noise_lvl_range"):
+        args.noise_lvl_range = list(af.noise_lvl_range)
+    args.denoise_init = bool(
+        overrides.get("denoise_init", False) if overrides else False
+    )
 
     if overrides:
         for key, value in overrides.items():
             setattr(args, key, value)
-
     return args
 
 
 def _cdp_run_specs(config_dict):
+    r"""
+    Expand submitted Table 3: ternary mask, three gains, three variants/gain.
     """
-    Expand submitted Table 3 into its intended algorithm variants.
 
-    The ternary mask is fixed in datasets.mask_type. Each gain produces:
-    one MADMM + TV run, one AF + TV run, and one denoised-initialization AF run.
-    """
-    experiments = config_dict["experiments"]
-    methods = experiments["methods"]
-    gains = config_dict["noise"]["gain"]
+    config = _normalize_cdp_config(config_dict)
+    methods = config["experiments"]["methods"]
+    gains = config["noise"]["gain"]
 
     for gain in gains:
         for method in methods:
@@ -281,13 +297,11 @@ def _cdp_run_specs(config_dict):
                     {"prior_mode": "TV"},
                 )
             elif method_name == "AF":
-                af = config_dict["AF"]
-                denoise_choices = af["denoise_init"]
-                for denoise_init in denoise_choices:
+                for denoise_init in config["AF"]["denoise_init"]:
                     label = (
-                        "AF_denoised-init-" if bool(denoise_init)
-                        else "AF_TV_denoised-init-"
-                    ) + str(int(bool(denoise_init)))
+                        "AF_denoised-init-1" if bool(denoise_init)
+                        else "AF_TV_denoised-init-0"
+                    )
                     yield (
                         method_name,
                         float(gain),
@@ -296,50 +310,77 @@ def _cdp_run_specs(config_dict):
                     )
             else:
                 raise ValueError(
-                    f"Unsupported CDP method {method_name!r}; "
+                    f"Unsupported Table 3 method {method_name!r}; "
                     "supported methods are MADMM and AF."
                 )
 
 
 def validate_cdp_config(config_dict):
     r"""
-    Validate the submitted CDP YAML!
+    Validate the submitted Table 3 configuration.
     """
-
+    
+    config = _normalize_cdp_config(config_dict)
     required_sections = (
         "experiments", "datasets", "noise", "paths", "execution",
         "training", "model", "MPnP", "AF",
     )
     missing_sections = [
-        section for section in required_sections if section not in config_dict
+        section for section in required_sections if section not in config
     ]
     if missing_sections:
         raise ValueError(
-            "CDP evaluation YAML is missing sections: "
+            "Table 3 CDP YAML is missing sections: "
             + ", ".join(missing_sections)
         )
 
-    if config_dict["datasets"].get("mask_type") != "ternary":
+    experiments = config["experiments"]
+    if "methods" not in experiments:
+        raise ValueError("Table 3 experiments must define method(s).")
+    if config["datasets"].get("mask_type") != "ternary":
         raise ValueError(
-            "The submitted-paper Table 3 configuration must use mask_type: ternary."
+            "Submitted-paper Table 3 must use datasets.mask_type: ternary."
+        )
+    if set(config["noise"].get("gain", [])) != {10, 20, 30}:
+        raise ValueError(
+            "Submitted-paper Table 3 expects gains 10, 20, and 30."
         )
 
-    if set(config_dict["noise"].get("gain", [])) != {10, 20, 30}:
-        raise ValueError(
-            "The submitted-paper Table 3 configuration expects gains 10, 20, and 30."
+    methods = {str(method).strip() for method in experiments["methods"]}
+    unsupported = methods.difference({"MADMM", "AF"})
+    if unsupported:
+        raise ValueError(f"Unsupported Table 3 methods: {sorted(unsupported)}")
+
+    mpnp = config["MPnP"]
+    for key in (
+        "scale_MADMM", "sigma_MADMM", "alpha_MADMM_range",
+        "num_init_ADMM", "num_it_ADMM", "num_subit_ADMM", "tol",
+    ):
+        if key not in mpnp:
+            raise ValueError(f"Table 3 MPnP section is missing {key!r}.")
+
+    af = config["AF"]
+    if "denoise_init" not in af:
+        raise ValueError("Table 3 AF section must define denoise_init.")
+
+    missing_af = []
+    if "AF" in methods:
+        for key in ("num_init_AF", "tol_AF"):
+            if key not in af:
+                missing_af.append(key)
+        if bool(af.get("regularized_AF", False)) and "alpha_AF_range" not in af:
+            missing_af.append("alpha_AF_range")
+        if any(bool(item) for item in af["denoise_init"]):
+            if "noise_lvl_range" not in af:
+                missing_af.append("noise_lvl_range")
+
+    if missing_af:
+        print(
+            "Table 3 configuration is not ready for full execution. "
+            "Missing AF settings (please supply the experiment values): "
+            + ", ".join(missing_af),
+            flush=True,
         )
+        return False
 
-    af_required_by_current_runner = ("num_init_AF", "tol_AF")
-    missing_af = [
-        key for key in af_required_by_current_runner
-        if key not in config_dict["AF"]
-    ]
-    # A denoised AF run also needs a noise-level sweep for sub_find_best_sigma.
-    if True in config_dict["AF"].get("denoise_init", []):
-        if "noise_lvl_range" not in config_dict["AF"]:
-            missing_af.append("noise_lvl_range")
-
-    return {
-        "missing_af_parameters": missing_af,
-        "ready_for_full_execution": not missing_af,
-    }
+    return True

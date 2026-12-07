@@ -3,7 +3,8 @@ import torch
 import numpy as np
 import deepinv as dinv
 
-from algo.AGD import AGD
+from src.algorithms.MPnP import AGD, ADMM_CD
+from src.algorithms.AmplitudeFlow import spectral_init
 from utils.operation_nested import add_nested, sub_nested
 from utils.compute_spectral_norm import compute_spectral_norm
 
@@ -152,7 +153,7 @@ def tune_reg_CD(args, alpha_range, num_it, num_subit, scale_range, sigma_range, 
           #print(x0b.size())
 
           t_start = time.perf_counter()
-          rec_b, constr_er, rel_error, error = ADMM_1(args, x0=x0b, y_m=yb, num_iter=num_it, our_model=our_model,
+          rec_b, constr_er, rel_error, error = ADMM_CD(args, x0=x0b, y_m=yb, num_iter=num_it, our_model=our_model,
                                                                 num_subit=num_subit, mode = 'TV', scale = scale, physics = physics, sigma1 = sigma, B=B,
                                                     verbose = False,xt = xb, regularized = regularized, alpha = alpha, early_stop=True, tol = 1e-6)
           t_end = time.perf_counter()
@@ -206,7 +207,7 @@ def test_CD(args, dataset, numit, num_subit, num_init, scale, sigma1, alpha, tol
     print(f"\r[{bar}] {i}/{total}", end="", flush=True)
 
     # The actual iteration
-    rec, constr_er, rel_error, error = ADMM_1(args, x0=x0_b, sigma1=sigma1, y_m=y_b, num_iter=numit, num_subit=num_subit,
+    rec, constr_er, rel_error, error = ADMM_CD(args, x0=x0_b, sigma1=sigma1, y_m=y_b, num_iter=numit, num_subit=num_subit,
                                               physics=physics, our_model=our_model, B=B, # keep for initialization / measurement-side utilities
                                               mode='TV', gamma=1.0, verbose=True, xt=x_b, alpha=alpha, tol=tol,
                                               regularized=regularized, scale=scale, early_stop=True)
