@@ -734,7 +734,7 @@ def find_best_epsilon(args, kernel, physics, dataloader, denoiser, delta):
         raise ValueError("This method can only be used for Deblurring task!")
     
     sigma_range = np.arange(0.01, 0.1, 0.01)
-    epsilon_range = np.arange(8e-5, 5e-4, 1e-5)
+    epsilon_range = np.arange(*args.epsilon_range)
     best_PSNR = -99
     best_SSIM = -1
 

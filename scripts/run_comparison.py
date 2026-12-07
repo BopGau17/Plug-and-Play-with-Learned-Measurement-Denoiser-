@@ -17,13 +17,24 @@ from src.evaluation.evaluation_config import (
     _cdp_run_specs,
     validate_cdp_config
 )
-from comparison_act import (
-    run_comparison_ADMM,
-    run_comparison_IDBP,
-    run_comparison_conventional,
-    compare_MADMM,
-    compare_AF
-)
+
+if __package__:
+    from .comparison_act import (
+        run_comparison_ADMM,
+        run_comparison_IDBP,
+        run_comparison_conventional,
+        compare_MADMM,
+        compare_AF,
+    )
+else:
+    from comparison_act import (
+        run_comparison_ADMM,
+        run_comparison_IDBP,
+        run_comparison_conventional,
+        compare_MADMM,
+        compare_AF,
+    )
+
 
 def _set_random_seed(seed):
     r"""

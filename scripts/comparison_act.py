@@ -954,8 +954,9 @@ def compare_MADMM(args):
     test_dataset=blocks["test_dataset"]
 
     # ---- Fine-tune the parameters ----
-    scale_range = np.arange(*args.scale_MADMM_range)
-    sigma_range = np.arange(*args.sigma_MADMM_range)
+    # NOTE: in the current experiments setting, fixing the parameters of MADMM is sufficient.
+    scale_range = [args.scale_MADMM] #np.arange(*args.scale_MADMM_range)
+    sigma_range = [args.sigma_MADMM] #np.arange(*args.sigma_MADMM_range)
     
     # ---- This will be shared with the normal PnP ----
     num_it = args.num_it_ADMM
@@ -983,6 +984,7 @@ def compare_MADMM(args):
                          num_init=num_init, scale=best_params["scale"], sigma1=best_params['sigma'], alpha=best_params['alpha'],
                          tol=5e-6, physics=physics, B=B, our_model=our_model, save_dir=save_dir_results, plot_results=False, regularized=regularized)
 
+    return result
 
 def compare_AF(args):
     blocks = build_data_CD(args)
@@ -996,13 +998,10 @@ def compare_AF(args):
     # ---- This will be shared with the normal PnP ----
     num_it = args.num_it_AF
     num_init = args.num_init_AF
-
     regularized = args.regularized_AF
 
-    if regularized:
-        alpha_range = np.arange(*args.alpha_AF_range)
-        best_params = tune_WF(args, val_dataset, B, num_it, num_init, tol=1e-6, alpha_range=alpha_range, verbose=False)
-    
+    best_alpha = None
+
     
     if args.denoise_init:
         denoiser_init = _load_pure_denoiser_init(args)
@@ -1013,12 +1012,29 @@ def compare_AF(args):
         denoised_data_path = (args.base_dir / "measurements" / args.dataset_name / args.operation / f"train{args.img_size}_test{args.img_size_test}_mask{args.mask_type}_gain{args.gain:.2f}_noise{args.noise_mode}" / "Eval" / f"denoised_sigma{best_sigma:.4f}.h5").resolve()
         # ---- Note: Reuse the SAME masks from the PRE-DENOISED process to remain consistent! ----
         blocks = build_data_CD(args, save_dir=denoised_data_path, denoiser_init=denoiser_init, sigma=best_sigma, B=B)
+        
         val_dataset=blocks["val_dataset"]
         test_dataset=blocks["test_dataset"]
 
-    save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{args.gain:.2f}" / "AF").resolve()
-    results = test_WF(args, test_dataset, num_it, num_init, args.tol_AF, B, save_dir_results, verbose =False, regularized=regularized, alpha=best_params['alpha'])
+    if regularized:
+        alpha_range = np.arange(*args.alpha_AF_range)
+        best_params = tune_WF(args, val_dataset, B, num_it, num_init, tol=1e-6, alpha_range=alpha_range, verbose=False)
+        best_alpha = best_params["alpha"]
 
+    result_label = getattr(args, "run_label", None)
+    result_folder = result_label if result_label else "AF"
+    save_dir_results = (
+        args.base_dir / "compare_runs" / args.operation
+        / f"{args.noise_mode}_noise" / f"{args.gain:.2f}" / result_folder
+    ).resolve()
+
+    results = test_WF(
+        args, test_dataset, num_it, num_init, args.tol_AF, B,
+        save_dir_results, verbose =False, regularized=regularized, 
+        alpha=best_alpha
+        )
+    
+    return results
 
 
 def compute_SNR(args):
