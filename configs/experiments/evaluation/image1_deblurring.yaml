@@ -1,1 +1,84 @@
-#TODO
+experiments:
+  name: image1_deblurring
+  operation: Deblurring
+  seed: 17
+
+execution:
+  device: cuda
+
+paths:
+  base_dir: ./data
+  ckpt_root: ./training_runs
+  out_dir: ./results
+
+datasets:
+  dataset_name: DIV2K
+  img_size: 128
+  img_size_test: 256
+  n_channels: 3
+  test_index: 5  
+  blur_type: motion_blur
+  blur_kernel_idx: 0  
+
+noise:
+  noise_mode: Poisson
+  gain: 40
+
+model:
+  checkpoint_source: user
+  pretrained_root: ./pretrained_models
+  nb: 4
+  use_model: p2
+  denoiser: GSDRUNet
+
+methods:
+  mpnp_pnp:
+    scale: 0.45
+    sigma1: 0.165
+    sigma2: 0.0375
+    scale2: 0.145
+    num_iter: 1500
+    num_subit: 7
+    tol: 2e-5
+  mpnp_tv:
+    scale: 0.25
+    sigma1: 0.15
+    alpha: 3e-4
+    num_iter: 1500  
+    num_subit: 5    
+    tol: 1e-6
+  l2_pnp:
+    sigma: 0.065
+    num_iter: 1500
+    tol: 5e-6
+  poisson_pnp:
+    sigma: 0.02
+    lambda: 0.45
+    num_iter: 500 
+  l2_tv:
+    lambda: 5e-2
+    num_iter: 1500
+    tol: 5e-6
+  poisson_tv:
+    num_iter: 3000
+    num_subit: 5
+    alpha: 1e-2
+    bkg: 1e-3
+    tol: 5e-6  
+  idbp:
+    num_iter: 40
+    sigma: 0.01
+    delta: 5.0
+    epsilon: 5e-4
+    delta_epsilon: 1e-4
+    t: 5
+  preprocessing:
+    sigma_pre: 0.06
+    lambda: 3e-3
+    num_iter: 500
+    tol: 5e-6 
+
+plot:
+  zoom_x: [80, 130]
+  zoom_y: [100, 150]
+  show_kernel: true 
