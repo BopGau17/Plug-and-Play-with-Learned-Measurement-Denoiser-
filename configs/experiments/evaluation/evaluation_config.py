@@ -184,3 +184,162 @@ def _table2_run_specs(config_dict):
                     f"Unsupported Table comparison method {method_name!r}. "
                     "Supported methods are MADMM, IDBP, and Conventional."
                 )
+
+
+
+
+# -------- For the Table 3: CodedDiffraction --------
+def _build_cdp_args(config_dict, method, gain, run_label, overrides=None):
+    r"""
+    Build the args for the third table.
+    """
+
+    config = deepcopy(config_dict)
+    config.setdefault("noise", {})["gain"] = float(gain)
+    args = _evaluation_namespace(config)
+
+    args.method = str(method)
+    args.run_label = str(run_label)
+    args.base_dir = Path(args.paths.base_dir).expanduser()
+    args.out_dir = Path(args.paths.out_dir).expanduser()
+    args.device = str(args.execution.device)
+    args.operation = str(args.experiments.operation)
+    args.seed = int(args.experiments.seed)
+
+    args.dataset_name = str(args.datasets.dataset_name)
+    args.img_size = int(args.datasets.img_size)
+    args.img_size_test = int(args.datasets.img_size_test)
+    args.n_channels = int(args.datasets.n_channels)
+    args.n_train_images = int(args.datasets.n_train_images)
+    args.n_val_images = int(args.datasets.n_val_images)
+    args.n_test_images = int(args.datasets.n_test_images)
+    args.batch_size = int(args.training.batch_size)
+    args.num_workers = int(args.training.num_workers)
+    args.J = int(args.datasets.J)
+    args.mask_type = str(args.datasets.mask_type)
+
+    args.noise_mode = str(args.noise.noise_mode)
+    args.gain = float(args.noise.gain)
+    args.nb = int(args.model.nb)
+    args.use_model = str(args.model.use_model)
+    args.checkpoint_source = str(getattr(args.model, "checkpoint_source", "user"))
+    args.pretrained_root = Path(
+        getattr(args.model, "pretrained_root", "./pretrained_models")
+    ).expanduser()
+
+    # CDP measurement model settings.
+    mpnp = args.MPnP
+    args.scale_MADMM = float(mpnp.scale_MADMM)
+    args.sigma_MADMM = float(mpnp.sigma_MADMM)
+    args.alpha_MADMM_range = list(mpnp.alpha_MADMM_range)
+    args.prior_mode = str(mpnp.prior_mode)
+    args.num_init_ADMM = int(mpnp.num_init_ADMM)
+    args.num_it_ADMM = int(mpnp.num_it_ADMM)
+    args.num_subit_ADMM = int(mpnp.num_subit_ADMM)
+    args.tol = float(mpnp.tol)
+    args.skip_tuning = False
+
+    # AF settings. Optional values are copied only if explicitly present.
+    af = args.AF
+    for key in (
+        "num_init_AF", "num_it_AF", "tol_AF", "regularized_AF",
+        "alpha_AF_range", "noise_lvl_range",
+    ):
+        if hasattr(af, key):
+            setattr(args, key, getattr(af, key))
+    if hasattr(af, "denoise_init"):
+        args.denoise_init = bool(
+            overrides.get("denoise_init", False) if overrides else False
+        )
+
+    if overrides:
+        for key, value in overrides.items():
+            setattr(args, key, value)
+
+    return args
+
+
+def _cdp_run_specs(config_dict):
+    """
+    Expand submitted Table 3 into its intended algorithm variants.
+
+    The ternary mask is fixed in datasets.mask_type. Each gain produces:
+    one MADMM + TV run, one AF + TV run, and one denoised-initialization AF run.
+    """
+    experiments = config_dict["experiments"]
+    methods = experiments["methods"]
+    gains = config_dict["noise"]["gain"]
+
+    for gain in gains:
+        for method in methods:
+            method_name = str(method).strip()
+            if method_name == "MADMM":
+                yield (
+                    method_name,
+                    float(gain),
+                    "MADMM_prior-TV",
+                    {"prior_mode": "TV"},
+                )
+            elif method_name == "AF":
+                af = config_dict["AF"]
+                denoise_choices = af["denoise_init"]
+                for denoise_init in denoise_choices:
+                    label = (
+                        "AF_denoised-init-" if bool(denoise_init)
+                        else "AF_TV_denoised-init-"
+                    ) + str(int(bool(denoise_init)))
+                    yield (
+                        method_name,
+                        float(gain),
+                        label,
+                        {"denoise_init": bool(denoise_init)},
+                    )
+            else:
+                raise ValueError(
+                    f"Unsupported CDP method {method_name!r}; "
+                    "supported methods are MADMM and AF."
+                )
+
+
+def validate_cdp_config(config_dict):
+    r"""
+    Validate the submitted CDP YAML!
+    """
+
+    required_sections = (
+        "experiments", "datasets", "noise", "paths", "execution",
+        "training", "model", "MPnP", "AF",
+    )
+    missing_sections = [
+        section for section in required_sections if section not in config_dict
+    ]
+    if missing_sections:
+        raise ValueError(
+            "CDP evaluation YAML is missing sections: "
+            + ", ".join(missing_sections)
+        )
+
+    if config_dict["datasets"].get("mask_type") != "ternary":
+        raise ValueError(
+            "The submitted-paper Table 3 configuration must use mask_type: ternary."
+        )
+
+    if set(config_dict["noise"].get("gain", [])) != {10, 20, 30}:
+        raise ValueError(
+            "The submitted-paper Table 3 configuration expects gains 10, 20, and 30."
+        )
+
+    af_required_by_current_runner = ("num_init_AF", "tol_AF")
+    missing_af = [
+        key for key in af_required_by_current_runner
+        if key not in config_dict["AF"]
+    ]
+    # A denoised AF run also needs a noise-level sweep for sub_find_best_sigma.
+    if True in config_dict["AF"].get("denoise_init", []):
+        if "noise_lvl_range" not in config_dict["AF"]:
+            missing_af.append("noise_lvl_range")
+
+    return {
+        "missing_af_parameters": missing_af,
+        "ready_for_full_execution": not missing_af,
+    }
