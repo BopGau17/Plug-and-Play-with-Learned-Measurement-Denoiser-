@@ -1,1 +1,60 @@
-#TODO
+experiments:
+  name: image2_ct
+  operation: CT
+  seed: 17
+
+execution:
+  device: cuda
+
+paths:
+  base_dir: ./data
+  ckpt_root: ./training_runs
+  out_dir: ./results
+
+datasets:
+  dataset_name: DIV2K
+  test_index: 36  
+  img_size: 128
+  img_size_test: 256
+  n_channels: 1
+  num_angles: 180
+  num_angles_test: 180
+  num_subsample: 180
+  normalize_CT: true
+
+noise:
+  noise_mode: Rician
+  sigma: 0.02  
+
+model:
+  checkpoint_source: user
+  pretrained_root: ./pretrained_models
+  nb: 4
+  use_model: p2
+
+methods:
+  mpnp_tv:
+    num_iter: 1200
+    num_subit: 3
+    alpha: 3e-4
+    scale: 0.15
+    sigma1: 0.02
+    tol: 1e-5  
+  l2_tv:
+    lambda_reg: 2e-3
+    max_iter: 1000
+    beta: 1.0
+    tv_max_iter: 100
+    step_safety_factor: 1.1
+    early_stop: true
+  rician_tv:
+    lam: 1.0
+    gamma_1: 2
+    gamma_2: 2
+    max_iter: 100
+    num_subit: 20
+    tol: 1e-5
+
+plot:
+  zoom_x: [20, 60]
+  zoom_y: [10, 50]

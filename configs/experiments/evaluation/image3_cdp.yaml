@@ -1,1 +1,56 @@
-#TODO
+experiments:
+  name: image3_cdp
+  operation: CodedDiffraction
+  seed: 17  
+
+execution:
+  device: cuda
+
+paths:
+  base_dir: ./data
+  ckpt_root: ./training_runs
+  out_dir: ./results
+
+datasets:
+  dataset_name: DIV2K
+  test_index: 27 
+  img_size: 128
+  img_size_test: 256
+  n_channels: 3
+  J: 4
+  mask_type: ternary
+
+noise:
+  noise_mode: ShotNoise
+  gain: 30  
+
+model:
+  checkpoint_source: user
+  pretrained_root: ./pretrained_models
+  nb: 4
+  use_model: p2
+
+methods:
+  spectral_init_iters: 100
+  mpnp_tv:
+    alpha: 22
+    num_iter: 1200
+    num_subit: 5
+    scale: 0.5
+    sigma1: 0.25
+  af_tv:
+    gamma: 1.25e-2
+    num_iter: 2500  
+    tol: 1e-5      
+  denoised_af_tv:
+    sigma_pre: 0.075
+    gamma: 1.245e-2
+    num_iter: 2500
+    tol: 1e-5
+
+plot:
+  zoom_x: [150, 200]
+  zoom_y: [120, 170]
+  zoom_factor: 1.75
+  zoom_location: upper right 
+  phase_cmap: RdBu_r
