@@ -57,6 +57,10 @@ AF:
     denoise_init:
         - false
         - true
+    
+    num_init_AF: 100
+    tol_AF: 1.0e-5
+    noise_lvl_range: [0.01, 0.06, 0.01]
     num_it_AF: 15000
     regularize_AF: true
     alpha_AF_range: [0.02, 0.06, 0.01]

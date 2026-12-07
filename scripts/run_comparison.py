@@ -18,28 +18,24 @@ from src.evaluation.evaluation_config import (
     validate_cdp_config
 )
 
-if __package__:
-    from .comparison_act import (
-        run_comparison_ADMM,
-        run_comparison_IDBP,
-        run_comparison_conventional,
-        compare_MADMM,
-        compare_AF,
-    )
-else:
-    from comparison_act import (
-        run_comparison_ADMM,
-        run_comparison_IDBP,
-        run_comparison_conventional,
-        compare_MADMM,
-        compare_AF,
-    )
-
+def _comparison_methods():
+    if __package__:
+        from . import comparison_act
+    else:
+        import comparison_act
+    return comparison_act
 
 def _set_random_seed(seed):
     r"""
     Set the random seeds used by the comparison pipeline.
     """
+    
+    if torch.device(device).type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError(
+            "CUDA is unavailable. Install matching CUDA PyTorch wheels or set "
+            "execution.device to cpu in the evaluation YAML."
+        )
+
 
     random.seed(seed)
     np.random.seed(seed)
@@ -103,33 +99,27 @@ def _run_table2(config_path, dry_run=False):
     for method, gain, label, _ in specs:
         print(f"  - gain={gain:g} | method={method} | run={label}")
 
+    runs = [(*spec, _build_table2_args(config_dict, *spec)) for spec in specs]
     if dry_run:
         return specs
 
-    _set_random_seed(int(config_dict["experiments"]["seed"]))
+    comparison = _comparison_methods()
+    _set_random_seed(int(config_dict["experiments"]["seed"]), config_dict["execution"]["device"])
     manifest_root = _prepare_manifest_root(config_dict)
     run_records = []
 
-    for method, gain, label, overrides in specs:
-        args = _build_table2_args(
-            config_dict,
-            method=method,
-            gain=gain,
-            run_label=label,
-            overrides=overrides,
-        )
-
+    for method, gain, label, overrides, args in runs:
         print(
-            f"\\n=== Table 2: {method} | gain={gain:g} | {label} ===",
+            f"\n=== Table 2: {method} | gain={gain:g} | {label} ===",
             flush=True,
         )
 
         if method == "MADMM":
-            result = run_comparison_ADMM(args)
+            result = comparison.run_comparison_ADMM(args)
         elif method == "IDBP":
-            result = run_comparison_IDBP(args)
+            result = comparison.run_comparison_IDBP(args)
         elif method == "Conventional":
-            result = run_comparison_conventional(args)
+            result = comparison.run_comparison_conventional(args)
         else:
             raise ValueError(
                 f"Unsupported Table 2 method in expanded run specification: {method}"
@@ -178,6 +168,7 @@ def _run_table3(config_path, dry_run=False):
             f"  - gain={gain:g} | method={method} | run={label}{suffix}"
         )
 
+    runs = [(*spec, _build_cdp_args(config_dict, *spec)) for spec in specs]
     if dry_run:
         if not ready_for_full_execution:
             print(
@@ -194,28 +185,21 @@ def _run_table3(config_path, dry_run=False):
             "the runner will not supply guessed defaults."
         )
 
-    _set_random_seed(int(config_dict["experiments"]["seed"]))
+    comparison = _comparison_methods()
+    _set_random_seed(int(config_dict["experiments"]["seed"]), config_dict["execution"]["device"])
     manifest_root = _prepare_manifest_root(config_dict)
     run_records = []
 
-    for method, gain, label, overrides in specs:
-        args = _build_cdp_args(
-            config_dict,
-            method=method,
-            gain=gain,
-            run_label=label,
-            overrides=overrides,
-        )
-
+    for method, gain, label, overrides, args in runs:
         print(
-            f"\\n=== Table 3: {method} | gain={gain:g} | {label} ===",
+            f"\n=== Table 3: {method} | gain={gain:g} | {label} ===",
             flush=True,
         )
 
         if method == "MADMM":
-            result = compare_MADMM(args)
+            result = comparison.compare_MADMM(args)
         elif method == "AF":
-            result = compare_AF(args)
+            result = comparison.compare_AF(args)
         else:
             raise ValueError(
                 f"Unsupported Table 3 method in expanded run specification: {method}"
