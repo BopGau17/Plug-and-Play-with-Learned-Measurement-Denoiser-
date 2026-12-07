@@ -2,70 +2,90 @@
 
 ## Overview
 
-This repository contains the implementation for the paper measurement denoising in plug-and-play. In this paper, we trained a measurement denoiser that acts as replacement of the proximal step incorporated in the Alternating Direction Method of Multipliers (ADMM). Specifically, this paper utilize the well-established gradient-step denoiser [1] in a conditional manner to incorporate the measurement into the denoiser. The denoiser can be used in the Plug-and-Play fashion using the characterization of proximal mapping for general non-convex function [2].  
+This repository contains the code for our work on learned measurement denoising in plug-and-play reconstruction. We train a measurement-conditioned denoiser to replace the data-fidelity proximal step in ADMM. The denoiser builds on the gradient-step denoiser [1] and takes the observed measurement as an additional input. The characterization of proximity operators for nonconvex functions [2] provides the basis for using the denoiser in ADMM.
 
-## Dependencies
+## Installation
 
-This implementation relies on the [deepinv](https://deepinv.org) library [3] and [torch](https://docs.pytorch.org/docs/2.15/torch.html) library for image configuration and plotting purposes. 
-
-## Directory structure
-
-| File/Folder   | Purpose / Content |
-| :---          | :---:             | 
-| Left-aligned  |  Left-aligned     | 
-| configs       | Contains the configuration files for both training and evaluation required runs.  |
-| scripts       | Contains the run scripts for evaluation, including the result tables and images from the paper.     |
-| src           | Contains the main implemented functions, definition of main methods and utility functions.    |
-| figures       | The results in the paper.    |
-| README.md     | This documentation, which describe this directory.     |
-
-## Evaluate Tables 2 and 3
-
-Use Python 3.10–3.13. The commands below use Python 3.12 and run from the repository root in a fresh environment.
+The code uses [PyTorch](https://pytorch.org/) and [DeepInverse](https://deepinv.org/) [3]. Use Python 3.10–3.13. The examples below use Python 3.12. Run them from the repository root.
 
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
 ```
 
-On Linux or Windows, install the matched PyTorch wheels before installing the project. The evaluation YAMLs select CUDA by default. For example, on a machine with a driver that supports CUDA 12.6, use:
+On Windows PowerShell, activate the environment with `.\.venv\Scripts\Activate.ps1`.
+
+The evaluation configs select CUDA by default. On Linux or Windows with CUDA 12.6 support, install the matching PyTorch and TorchVision builds:
 
 ```bash
 python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu126
 ```
 
-For a CPU install on Linux or Windows, use the index URL `https://download.pytorch.org/whl/cpu` and set `execution.device: cpu` in the YAML. On macOS, install from PyPI using the same versions and set the YAML device to `cpu`. See [PyTorch's wheel instructions](https://pytorch.org/get-started/previous-versions/#v280) for platform and CUDA options.
+For CPU on Linux or Windows, use `https://download.pytorch.org/whl/cpu` as the index URL. On macOS, install the same package versions from PyPI. For either CPU setup, set `execution.device: cpu` in the YAML you plan to run. See the [PyTorch installation instructions](https://pytorch.org/get-started/previous-versions/#v280) for other wheel options.
 
 ```bash
 python -m pip install -e .
 python -m pip check
-python -c "from scripts import comparison_act"
+```
+
+## Directory structure
+
+| Path | Contents |
+| --- | --- |
+| `configs/` | YAML files for training and evaluation. |
+| `scripts/` | Entry points for reproducing the tables and figures. |
+| `src/` | Reconstruction algorithms, models, data pipeline, and training code. |
+| `figures/` | Figures from the paper. |
+
+## Data and checkpoints
+
+The table evaluations use DIV2K for training and validation and CBSD68 images from BSDS500 for testing. DeepInverse downloads missing data under `paths.base_dir`. Table 2 and Figure 1 also download GSDRUNet weights and the AlexNet weights used by LPIPS.
+
+For your own checkpoints, set `checkpoint_source: user` and point `paths.ckpt_root` at your training output directory, usually `./training_runs`. For the released weights, set `checkpoint_source: pretrained` and `pretrained_root: ./pretrained_models` in the model section. The Table 3 YAML calls this section `models`. Relative paths are resolved from the directory where you run Python.
+
+| Checkpoint | Path relative to the selected checkpoint root |
+| --- | --- |
+| Phase 2 measurement denoiser | `phase2/DIV2K/<operation>/ckpts/ckp_best.pth.tar` |
+| Preprocessing denoiser | `pure_denoising/<operation>/ckpts/ckp_best.pth.tar` |
+| Phase 3 scale-1 denoiser | `phase3/Deblurring/mu_1e-3/ckpt_best.pth.tar` |
+
+Use `Deblurring`, `CT`, or `CodedDiffraction` for `<operation>`. The Phase 2 and preprocessing files should contain a `state_dict` entry. The evaluator also finds these files one subdirectory below `ckpts/`. Figure 2 uses only the Phase 2 checkpoint.
+
+For a standalone Phase 3 deblurring checkpoint, set `use_model: p3`, `mu_p3: 1e-3`, and `scaled_p3: false` in the model section of the Table 2 or Figure 1 YAML. Use `mu_p3: 1e-4` and the corresponding `mu_1e-4/` directory for the other released setting. The standalone file can contain a plain `state_dict` or wrap the weights under `state_dict` or `best_model_p3`.
+
+## Evaluate Tables 2 and 3
+
+```bash
 python -m scripts.run_comparison --config configs/experiments/evaluation/table2_deblurring.yaml --dry-run
 python -m scripts.run_comparison --config configs/experiments/evaluation/table3_cdp.yaml --dry-run
 ```
 
-A dry run expands the YAML and builds the run arguments. It plans 33 Table 2 runs and 9 Table 3 runs with the supplied configs. Full execution also requires:
+With the supplied configs, the dry runs list 33 comparisons for Table 2 and 9 for Table 3. Remove `--dry-run` to run the comparisons. The runner writes individual JSON files and `summary.json` under `paths.out_dir/<experiment name>/`.
 
-- **Datasets and downloaded weights.** The pipeline uses DIV2K as training and validation, and the BSDS500 test split. DeepInverse downloads missing data under `paths.base_dir`. Table 2 also downloads (pretrained) GSDRUNet and AlexNet weights for the LPIPS metric.
-- **Local checkpoints and Folder logics.**  With `checkpoint_source: user`, point `paths.ckpt_root` at your checkpoint root. With `checkpoint_source: pretrained`, point `pretrained_root` under the model section at the author-provided root. The default Phase 2 MADMM checkpoint is under `phase2/DIV2K/<operation>/ckpts/ckp_best.pth.tar`. Denoising-as-preprocessing variants require `pure_denoising/<operation>/ckpts/ckp_best.pth.tar`.
+For the full Table 3 run, fill in `AF.num_init_AF`, `AF.tol_AF`, and `AF.noise_lvl_range` if they are missing from your YAML. The denoised AF variant uses the noise level range.
 
-Remove `--dry-run` to execute. The runner writes per-run JSON and `summary.json` beneath `paths.out_dir/<experiment name>`. Relative paths are resolved from the directory in which Python is launch.
+## Reproduce Figures 1–3
 
-## Credits amd Acknowledgements
+```bash
+python -m scripts.run_image1
+python -m scripts.run_image2
+python -m scripts.run_image3
+```
 
-This directory was created by Thai Duong Nguyen. It was developed at the Institute of Mathematics, TU Berlin, and Campus Institute of Data Science (CIDAS), George-August University of Göttingen.
+The runners use the corresponding `image*.yaml` files in `configs/experiments/evaluation/` and save a PNG under `paths.out_dir/<experiment name>/`. Figure 1 reports AlexNet LPIPS. Figure 2 reports PSNR. Figure 3 shows amplitude and phase PSNR and prints complex SNR.
 
-The author TDN acknowledges funding by Deutsche Forschungsgemeinschaft
-(DFG, German Research Foundation), project 572825596. The authors gratefully acknowledge the computing time granted by the
-Resource Allocation Board and provided on the supercomputer Emmy/Grete
-at NHR-Nord@Göttingen as part of the NHR infrastructure. The
-calculations for this research were conducted with computing resources
-under the project nhr\_ni\_starter\_29201. [Gabriele Steidl](https://www.tu.berlin/imageanalysis/ueber-uns/team/prof-dr-gabriele-steidl) acknowledges funding as CNRS Fellows Ambassador (2026-2028).
+## Credits and acknowledgements
+
+Thai Duong Nguyen wrote the code at the Institute of Mathematics, TU Berlin, and the Campus Institute of Data Science (CIDAS), George-August University of Göttingen.
+
+Thai Duong Nguyen acknowledges funding from the Deutsche Forschungsgemeinschaft (DFG, German Research Foundation), project 572825596. The authors thank the Resource Allocation Board for granting computing time on the Emmy/Grete supercomputer at NHR-Nord@Göttingen as part of the NHR infrastructure. The calculations used resources under project `nhr_ni_starter_29201`.
+
+[Gabriele Steidl](https://www.tu.berlin/imageanalysis/ueber-uns/team/prof-dr-gabriele-steidl) acknowledges funding as a CNRS Fellows Ambassador (2026–2028).
 
 ## References
 
-[1] Hurault, S., Leclaire, A., &amp; Papadakis, N. (2022). Proximal Denoiser for Convergent Plug-and-Play Optimization with Nonconvex Regularization. arXiv e-prints (arXiv:2201.13256). https://doi.org/10.48550/arXiv.2201.13256. 
+[1] Hurault, S., Leclaire, A., and Papadakis, N. (2022). Proximal Denoiser for Convergent Plug-and-Play Optimization with Nonconvex Regularization. arXiv:2201.13256. [DOI](https://doi.org/10.48550/arXiv.2201.13256)
 
-[2] Gribonval, R., &amp; Nikolova, M. (2020). A Characterization of Proximity Operators. Journal of Mathematical Imaging and Vision, 62(6-7), 773–789, Springer. https://doi.org/10.1007/s10851-020-00951-y.
+[2] Gribonval, R., and Nikolova, M. (2020). A Characterization of Proximity Operators. *Journal of Mathematical Imaging and Vision*, 62(6–7), 773–789. [DOI](https://doi.org/10.1007/s10851-020-00951-y)
 
-[3] Tachella, J., Terris, M., Hurault, S., Wang, A., Chen, D., Nguyen, M.-H., et al. (2025). DeepInverse: A Python package for solving imaging inverse problems with deep learning. arXiv e-prints (arXiv:2505.20160). https://doi.org/10.48550/arXiv.2505.20160.
+[3] Tachella, J., Terris, M., Hurault, S., Wang, A., Chen, D., Nguyen, M.-H., et al. (2025). DeepInverse: A Python package for solving imaging inverse problems with deep learning. arXiv:2505.20160. [DOI](https://doi.org/10.48550/arXiv.2505.20160)
