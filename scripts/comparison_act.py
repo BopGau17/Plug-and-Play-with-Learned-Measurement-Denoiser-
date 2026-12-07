@@ -972,52 +972,17 @@ def compare_MADMM(args):
     regularized = True
 
     if not args.skip_tuning:
-        best_params = ADMM_CD.tune_reg(args, alpha_range, num_it, num_subit, scale_range, sigma_range, val_dataset, physics, B=B,our_model=our_model,regularized=regularized)
+        best_params = tune_reg_CD(args, alpha_range, num_it, num_subit, scale_range, sigma_range, val_dataset, physics, B=B,our_model=our_model,regularized=regularized)
     
     else:
         best_params = {'scale': args.scale_MADMM,
                         'sigma': args.sigma_MADMM,
                         'alpha': args.alpha_MADMM}
     save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{args.gain:.2f}" / "MADMM").resolve()
-    result = ADMM_CD.test(args, dataset=test_dataset, numit=num_it, num_subit=num_subit,
+    result = test_CD(args, dataset=test_dataset, numit=num_it, num_subit=num_subit,
                          num_init=num_init, scale=best_params["scale"], sigma1=best_params['sigma'], alpha=best_params['alpha'],
                          tol=5e-6, physics=physics, B=B, our_model=our_model, save_dir=save_dir_results, plot_results=False, regularized=regularized)
 
-def compare_ADMM(args):
-    blocks = build_data_CD(args)
-
-    # ---- Save the most important things out first ----
-    B=blocks["B"]
-    physics = blocks["physics"]
-    val_dataset=blocks["val_dataset"]
-    test_dataset=blocks["test_dataset"]
-    
-    # ---- Note that different from MADMM, we have to build denoiser here ----
-    denoiser = build_denoiser(args)
-
-    # ---- Fine-tune the parameters ----
-    scale_range = np.arange(*args.scale_ADMM_range)
-    sigma_range = np.arange(*args.sigma_ADMM_range)
-    
-    # ---- This will be shared with the normal PnP ----
-    num_it = args.num_it_ADMM
-    num_subit = args.num_subit_ADMM
-    num_init = args.num_init_ADMM
-
-    regularized = True
-    alpha_range = np.arange(*args.alpha_ADMM_range)
-
-    if not args.skip_tuning:
-        best_params = PnP_CD.tune_reg(args, alpha_range, num_it, num_subit, scale_range, sigma_range, val_dataset, B, tol=1e-6, denoiser=denoiser, regularized=regularized)
-    else:
-        best_params = {'scale': args.scale_ADMM,
-                        'sigma': args.sigma_ADMM,
-                        'alpha': args.alpha_ADMM}
-    
-    save_dir_results = (args.base_dir / "compare_runs" / args.operation / f"{args.noise_mode}_noise" / f"{args.gain:.2f}" / "PnP").resolve() 
-    results = PnP_CD.test(args, test_dataset, num_it, num_subit, num_init, best_params['alpha'],
-          best_params['scale'], best_params['sigma'], 1e-6, B, save_dir_results, plot_results=False, regularized=regularized,
-          denoiser=denoiser)
 
 def compare_AF(args):
     blocks = build_data_CD(args)
