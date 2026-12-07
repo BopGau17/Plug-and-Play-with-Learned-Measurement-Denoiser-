@@ -4,6 +4,8 @@
 
 This repository contains the code for our work on learned measurement denoising in plug-and-play reconstruction. We train a measurement-conditioned denoiser to replace the data-fidelity proximal step in ADMM. The denoiser builds on the gradient-step denoiser [1] and takes the observed measurement as an additional input. The characterization of proximity operators for nonconvex functions [2] provides the basis for using the denoiser in ADMM.
 
+Authors: Thai Duong Nguyen, Oleh Melnyk, Gabriele Steidl.
+
 ## Installation
 
 The code uses [PyTorch](https://pytorch.org/) and [DeepInverse](https://deepinv.org/) [3]. Use Python 3.10–3.13. The examples below use Python 3.12. Run them from the repository root.
