@@ -20,3 +20,5 @@ logs/
 *.pt
 
 .DS_Store
+# Published checkpoints
+!/pretrained_models/**/*.pth.tar
