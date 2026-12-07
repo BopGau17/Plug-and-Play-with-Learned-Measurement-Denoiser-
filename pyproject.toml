@@ -6,13 +6,15 @@ build-backend = "setuptools.build_meta"
 name = "plug-and-play-learned-measurement-denoiser"
 version = "0.1.0"
 description = "Plug-and-Play reconstruction with a learned measurement denoiser"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.14"
 
 dependencies = [
-    "torch",
-    "torchvision",
-    "deepinv",
-    "omegaconf",
+    "torch==2.8.0",
+    "torchvision==0.23.0",
+    "deepinv==0.4.2",
+    "torchmetrics==1.8.2",
+    "omegaconf>=2.3,<3",
+    "tqdm",
     "numpy",
     "scipy",
     "h5py",

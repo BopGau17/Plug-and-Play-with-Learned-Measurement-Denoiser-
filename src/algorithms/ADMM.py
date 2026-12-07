@@ -34,6 +34,9 @@ def Poisson_ADMM(args, x0, y, num_iter, num_subit, physics, bkg = 1e-8, sigma=No
       guarantee Lipschitz continuity of the gradient of the fidelity term. The main difference is that we use the gradient descent to solve the sub-optimization problem for the x-update, and we use the proximal operator to solve the z-update.
       The b-update is also different from that of MPnP, as it is a simple update of the dual variable.
     """
+
+    if x0.ndim == 2:
+        x0 = x0.unsqueeze(0).unsqueeze(0)
     if x0.ndim == 3:
         x0 = x0.unsqueeze(0)
     if xt.ndim == 3:
@@ -42,15 +45,23 @@ def Poisson_ADMM(args, x0, y, num_iter, num_subit, physics, bkg = 1e-8, sigma=No
     if regularized and args.prior_mode == "pretrained":
         denoiser.eval()
 
+    active_prior = prior_mode if prior_mode is not None else getattr(args, "conv_prior_mode", None)
     if regularized:
-        if args.conv_prior_mode == "TV":
+        if active_prior == "TV":
             z2 = TV_prior.nabla(x0)
-        elif args.prior_mode == "Tikhonov" or args.prior_mode == "pretrained":
+        elif active_prior == "Tikhonov" or args.prior_mode == "pretrained":
             z2 = x0
+        elif active_prior == "pretrained":
+            raise NotImplementedError(
+                "Poisson_ADMM does NOT implemented prior_mode == 'pretrained', please refer to BPnP instead."
+            )
 
     # ---- Initialization for b ----::
     if regularized and args.conv_prior_mode is not None:
         b2 = tree_map(lambda t: torch.zeros_like(t) if torch.is_tensor(t) else t, z2)
+    
+    if args.operation == "PhaseRetrieval":
+        raise NotImplementedError("Poisson_ADMM does NOT implement PhaseRetrieval.")
 
     if args.operation == "Deblurring":
         spec = 1.0 
@@ -162,7 +173,7 @@ def tune_reg_CD(args, alpha_range, num_it, num_subit, scale_range, sigma_range, 
                                                     verbose = False,xt = xb, regularized = regularized, alpha = alpha, early_stop=True, tol = 1e-6)
           t_end = time.perf_counter()
           time_b.append(t_end - t_start)
-          PSNR_b.append(p_loss(rec_b.abs().unsqueeze(0), xb.abs().unsqueeze(0)).item())
+          PSNR_b.append(p_loss(rec_b.abs(), xb.abs()).item())
 
         PSNR_b = torch.tensor(PSNR_b)
         time_b = torch.tensor(time_b)
@@ -218,9 +229,9 @@ def test_CD(args, dataset, numit, num_subit, num_init, scale, sigma1, alpha, tol
 
     rec_corrected = p_loss_phase._align_global_phase(rec, x_b)
 
-    psnr_batch = p_loss(rec.abs().unsqueeze(0), x_b.abs().unsqueeze(0)).item()
-    snr_batch = s_loss(rec_corrected.unsqueeze(0).abs(), x_b.unsqueeze(0).abs()).item()
-    psnr_phase_batch = p_loss_phase(rec.unsqueeze(0), x_b.unsqueeze(0)).item()
+    psnr_batch = p_loss(rec.abs(), x_b.abs()).item()
+    snr_batch = s_loss(rec_corrected.abs(), x_b.abs()).item()
+    psnr_phase_batch = p_loss_phase(rec, x_b).item()
     
     constr_errors[i,:] = torch.as_tensor(constr_er, dtype=constr_errors.dtype)
     rel_errors[i,:] = torch.as_tensor(rel_error, dtype=rel_errors.dtype)
@@ -238,8 +249,10 @@ def test_CD(args, dataset, numit, num_subit, num_init, scale, sigma1, alpha, tol
 
     if save_dir is not None:
       torch.save(rec, save_dir  / f"recon_{i:03d}.pt")
-      torch.save(rel_errors, save_dir/"rel_errors.pt")
-      torch.save(constr_errors, save_dir/"constr_errors.pt")
+    
+  if save_dir is not None:  
+    torch.save(rel_errors, save_dir/"rel_errors.pt")
+    torch.save(constr_errors, save_dir/"constr_errors.pt")
 
 
   PSNRs = torch.tensor(PSNRs)
