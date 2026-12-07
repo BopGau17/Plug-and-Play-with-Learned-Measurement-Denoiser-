@@ -1,5 +1,5 @@
-from utils.metrics import PSNR_p
-from .AmplitudeFlow import grad_descent_new, complex_TV_prox, complex_sign
+from src.utils.metrics import PSNR_P
+from src.algorithms.AmplitudeFlow import grad_descent_new, complex_TV_prox, complex_sign
 
 from torch.utils._pytree import tree_map
 import torch
@@ -7,7 +7,7 @@ import numpy as np
 import deepinv as dinv
 
 p_loss = dinv.metric.PSNR()
-p_loss_phase = PNSR_p()
+p_loss_phase = PNSR_P()
 m_loss = dinv.metric.SSIM()
 TV_prior = dinv.optim.TVPrior()
 W_prior = dinv.models.WaveletDenoiser(wv='haar')

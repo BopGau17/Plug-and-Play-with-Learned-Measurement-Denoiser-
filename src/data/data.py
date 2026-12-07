@@ -556,15 +556,12 @@ def get_physics_by_task(cfg, noise_model, kernel_torch, train=True):
 
     return physics
 
-def is_valid_h5(path):
-    """Checks if the HDF5 file exists and contains the required datasets."""
-    if not path.exists():
-        return False
+def is_valid_h5(path, *splits):
+    """Check that the requested supervised splits can be opened."""
     try:
-        with h5py.File(path, 'r') as f:
-            return 'x' in f and 'y' in f
+        with h5py.File(path, "r") as f:
+            return all(f"x_{split}" in f and f"y_{split}" in f for split in splits)
     except OSError:
-        # File is corrupted or unreadable
         return False
 
 
@@ -597,6 +594,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     vary_noise = bool(_get_optional(cfg, "noise", "vary_noise", False))
     load_physics_generator_params = vary_noise
 
+    noise_param = "varied"
     if vary_noise:
         if cfg.noise.noise_mode == "Poisson":
             physics_genarator = dinv.physics.generator.GainGenerator(gain_min=cfg.noise.noise_gen_min, gain_max=cfg.noise.noise_gen_max, device=cfg.execution.device)
@@ -624,6 +622,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
         else:
             noise_dir_name = str(noise_param)
         noise_dir = f"{cfg.noise.noise_mode}_noise"
+        operation = cfg.experiments.operation
         if operation == "Deblurring":
             measurement_dir = measurement_dir / noise_dir / noise_dir_name / str(cfg.datasets.blur_type)
         elif operation == "Superresolution":
@@ -651,65 +650,44 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     train_dataset_path = train_save_dir / "dinv_dataset0.h5"
     eval_dataset_path  = eval_save_dir  / "dinv_dataset0.h5"
 
-    # Define lock directories
-    train_save_dir.mkdir(parents=True, exist_ok=True)
-    eval_save_dir.mkdir(parents=True, exist_ok=True)
-    train_lock_dir = train_save_dir / "generation.lock"
-    eval_lock_dir = eval_save_dir / "generation.lock"
-
-    # Generate Training dataset safely
-    #if not train_dataset_path.exists():
-    if not is_valid_h5(train_dataset_path):
-        try:
-            # Atomically attempt to acquire the generation lock
-            train_lock_dir.mkdir(exist_ok=False)
-            
-            # Double check existence now that we own the lock
-            if not train_dataset_path.exists():
-                train_dataset_path = dinv.datasets.generate_dataset(
-                    train_dataset=train_dataset,
-                    test_dataset=None,
-                    val_dataset=None,
-                    physics=physics_train_cpu,
-                    device=torch.device("cpu"),
-                    save_dir=measurement_dir/"train",
-                    train_datapoints=cfg.datasets.n_train_images,
-                    num_workers=cfg.training.num_workers,
-                    overwrite_existing=True,
-                    # This is NEW
-                    physics_generator=physics_genarator,
-                    save_physics_generator_params=True
-                )   
-            train_lock_dir.rmdir()  # Release lock
-        except FileExistsError:
-            print(f"Job {cfg.experiments.operation} is waiting for training dataset generation to complete...")
-            while train_lock_dir.exists() or not train_dataset_path.exists():
-                time.sleep(5)  # Wait 5 seconds and poll again
-
-    if not is_valid_h5(eval_dataset_path):
-        try:
-            eval_lock_dir.mkdir(exist_ok=False)
-            
-            if not eval_dataset_path.exists():
-                eval_dataset_path = dinv.datasets.generate_dataset(
-                    train_dataset=None,
-                    test_dataset=test_dataset,
-                    val_dataset=val_dataset,
-                    physics=physics_eval_cpu,
-                    device=torch.device("cpu"),
-                    save_dir=measurement_dir/"Eval",
-                    val_datapoints=cfg.datasets.n_val_images,
-                    test_datapoints=cfg.datasets.n_test_images,
-                    num_workers=cfg.training.num_workers,
-                    overwrite_existing=True,
-                    physics_generator=physics_genarator,
-                    save_physics_generator_params=True
-                )   
-            eval_lock_dir.rmdir()
-        except FileExistsError:
-            print(f"Job {cfg.experiments.operation} is waiting for evaluation dataset generation to complete...")
-            while eval_lock_dir.exists() or not eval_dataset_path.exists():
+    def ensure_measurements(path, splits, **generation_args):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_dir = path.parent / "generation.lock"
+        while lock_dir.exists() or not is_valid_h5(path, *splits):
+            try:
+                lock_dir.mkdir()
+            except FileExistsError:
                 time.sleep(5)
+                continue
+            try:
+                if not is_valid_h5(path, *splits):
+                    dinv.datasets.generate_dataset(
+                        device=torch.device("cpu"),
+                        save_dir=path.parent,
+                        num_workers=cfg.training.num_workers,
+                        overwrite_existing=True,
+                        physics_generator=physics_genarator,
+                        save_physics_generator_params=True,
+                        **generation_args,
+                    )
+            except Exception:
+                # A partially written file can already contain the split keys.
+                path.unlink(missing_ok=True)
+                raise
+            finally:
+                lock_dir.rmdir()
+
+    ensure_measurements(
+        train_dataset_path, ("train",), train_dataset=train_dataset,
+        physics=physics_train_cpu, train_datapoints=cfg.datasets.n_train_images,
+    )
+    ensure_measurements(
+        eval_dataset_path, ("val", "test"), train_dataset=None, test_dataset=test_dataset,
+        val_dataset=val_dataset, physics=physics_eval_cpu,
+        val_datapoints=cfg.datasets.n_val_images,
+        test_datapoints=cfg.datasets.n_test_images,
+    )
+    
     bias = _training_bias(cfg)
     if apply_A:
         def apply_physics_A(img):

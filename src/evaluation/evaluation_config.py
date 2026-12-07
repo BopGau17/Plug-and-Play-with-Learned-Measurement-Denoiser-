@@ -121,6 +121,7 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
         "noise_lvl_range",
     ):
         setattr(args, key, getattr(conventional, key))
+    args.g_first = bool(getattr(conventional, "g_first", False))
     args.denoised_init = (
         bool(overrides.get("denoised_init", False)) if overrides else False
     )
@@ -131,6 +132,9 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
         "delta_range", "epsilon_range",
     ):
         setattr(args, key, getattr(idbp, key))
+
+    if hasattr(idbp, "delta_range"):
+        args.delta_range = idbp.delta_range
 
     args.skip_tuning = False
     args.tol = float(getattr(args, "tol", 1.0e-6))
@@ -259,13 +263,14 @@ def _build_cdp_args(config_dict, method, gain, run_label, overrides=None):
     af = args.AF
     args.num_it_AF = int(af.num_it_AF)
     args.regularized_AF = bool(af.regularized_AF)
-    if hasattr(af, "alpha_AF_range"):
+
+    if getattr(af, "alpha_AF_range", None) is not None:
         args.alpha_AF_range = list(af.alpha_AF_range)
-    if hasattr(af, "num_init_AF"):
+    if getattr(af, "num_init_AF", None) is not None:
         args.num_init_AF = int(af.num_init_AF)
-    if hasattr(af, "tol_AF"):
+    if getattr(af, "tol_AF", None) is not None:
         args.tol_AF = float(af.tol_AF)
-    if hasattr(af, "noise_lvl_range"):
+    if getattr(af, "noise_lvl_range", None) is not None:
         args.noise_lvl_range = list(af.noise_lvl_range)
     args.denoise_init = bool(
         overrides.get("denoise_init", False) if overrides else False
@@ -366,12 +371,12 @@ def validate_cdp_config(config_dict):
     missing_af = []
     if "AF" in methods:
         for key in ("num_init_AF", "tol_AF"):
-            if key not in af:
+            if af.get(key) is None:
                 missing_af.append(key)
-        if bool(af.get("regularized_AF", False)) and "alpha_AF_range" not in af:
+        if bool(af.get("regularized_AF", False)) and af.get("alpha_AF_range") is None:
             missing_af.append("alpha_AF_range")
         if any(bool(item) for item in af["denoise_init"]):
-            if "noise_lvl_range" not in af:
+            if af.get("noise_lvl_range") is None:
                 missing_af.append("noise_lvl_range")
 
     if missing_af:

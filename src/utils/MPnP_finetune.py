@@ -84,7 +84,7 @@ def find_best_param_alpha(cfg, val_dataloader, scale1_range, sigma1_range, physi
                         cfg, x0=x0, y_m=y_batch, num_iter=cfg.num_iter,
                         num_subit=cfg.num_subit, scale=scale1, sigma1=sigma1, 
                         physics=physics, model=our_model, verbose=False, 
-                        xt=x_batch, prior_mode=cfg.optim.prior_mode, alpha=alpha, 
+                        xt=x_batch, prior_mode=cfg.prior_mode, alpha=alpha, 
                         regularized=True, denoiser=None
                     )
                     current_psnr += p_loss(rec_batch, x_batch).item() 

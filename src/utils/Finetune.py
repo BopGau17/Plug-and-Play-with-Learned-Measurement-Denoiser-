@@ -9,19 +9,19 @@ import deepinv as dinv
 import torch 
 import numpy as np
 from tqdm import tqdm
-from models.IDBP import IDBP, Autotuned_IDBP
-from algo.ADMM_Poisson import Poisson_ADMM
-#from algo.MLEM import MLEM
 
-from utils.compute_spectral_norm import compute_spectral_norm
-from utils.LPIPS import LPIPS
-from algo.B_PnP import B_PnP
+from src.algorithms.IDBP import IDBP, Autotuned_IDBP
+from src.algorithms.ADMM import Poisson_ADMM
+from src.algorithms.BPnP import B_PnP
+from src.utils.metrics import LPIPS
+
 
 p_loss = dinv.metric.PSNR()
 m_loss = dinv.metric.SSIM()
 s_loss = dinv.metric.SNR()
 #lpips = LPIPS(net_type='alex', device= args.device)  # LPIPS metric, using AlexNet as the backbone
 
+@torch.no_grad()
 def sub_find_best_sigma(args, denoiser, physics, dataloader, noise_lvl_range, save_dir=None):
     r""" 
     This function simply finds the best denoising level for a pre-processing step!
@@ -47,7 +47,7 @@ def sub_find_best_sigma(args, denoiser, physics, dataloader, noise_lvl_range, sa
             # even for deblurring. 
             noiseless = physics.A(x).to(args.device)
             
-            if args.operation == ["CodedDiffraction"]:
+            if args.operation == "CodedDiffraction":
                 psnr_tune = s_loss(x0, noiseless).item()
             else:
                 psnr_tune = p_loss(x0, noiseless).item()
@@ -161,74 +161,61 @@ def find_best_parameter_lambd(args, iteration, data_fidelity, prior, dataloader,
         return {"Best_PSNR": best_PSNR, "Best_SSIM": best_SSIM, "Best_lambda": best_lambda}
                 
     else:
+        def custom_init(y, physics):
+            x0 = physics.A_adjoint(y).clamp(min=0, max=1.0)
+            return (x0, y.clone()) if iteration == "ADMM" else x0
+
         for lambda_reg in lamb_reg_range:
             for stepsize in stepsize_candidates:
                 params_algo = {
-            # As we are only using ADMM for the Gaussian data-fidelity term, the only requirement is that: the lambda > \| A \|_2^2 where A is the linear Forward operator
-            
-            "stepsize": stepsize, # For the reference of convergence of Bregman Gradient Descent, see [HK+2023], section 4.3, page 7
-            "g_param": None, # No noise level needed for fixed prior
-            "lambda": float(lambda_reg), #torch.tensor([[lambda_reg]], dtype=torch.float32),
-            "beta": 1.0}
+                    "stepsize": stepsize,
+                    "g_param": None,
+                    "lambda": float(lambda_reg),
+                    "beta": 1.0,
+                }
+                model = dinv.optim.optim_builder(
+                    iteration=iteration,
+                    prior=prior,
+                    g_first=g_first,
+                    data_fidelity=data_fidelity,
+                    max_iter=args.conv_max_iter_ft,
+                    params_algo=params_algo,
+                    crit_conv="residual",
+                    thres_conv=1e-5,
+                    custom_init=custom_init,
+                    bregman_potential=bregman_potential,
+                    verbose=False,
+                ).eval()
 
+                start = timer()
+                result = dinv.training.test(
+                    model=model,
+                    test_dataloader=dataloader,
+                    physics=physics,
+                    device=args.device,
+                    plot_images=False,
+                    plot_convergence_metrics=False,
+                    metrics=[p_loss, m_loss, lpips],
+                    verbose=True,
+                )
+                elapsed = timer() - start
+                total_time += elapsed
+                print(' Lambda ', lambda_reg, ' PSNR: ', result["PSNR"], ' Time: ', elapsed)
 
-
-        # custom_init is very important, since otherwise, the algorithm can diverge in the case of PoissonNoise!
-                # custom_init is very important, since otherwise, the algorithm can diverge in the case of PoissonNoise!
-            def custom_init(y, physics):
-                x0 = physics.A_adjoint(y).clamp(min=0, max=1.0)
-                z0 = y.clone()
-                return x0, z0
-
-            model = dinv.optim.optim_builder(
-            iteration=iteration,
-            prior=prior,
-            g_first=g_first, 
-            data_fidelity=data_fidelity,
-            max_iter=args.conv_max_iter_ft,
-            params_algo = params_algo,
-            crit_conv = "residual",
-            thres_conv=1e-5,
-            custom_init = custom_init,
-            bregman_potential=bregman_potential,
-            verbose=False
-            ).eval()
-            #model.eval()
-
-            start = timer()
-            result = dinv.training.test(
-                model=model,
-                test_dataloader=dataloader,
-                physics=physics,
-                device=args.device,
-                plot_images=False,
-                save_folder= None, # For fine-tuning, we don't need to save the results, so we set this as None
-                plot_convergence_metrics=False,
-                metrics= [dinv.metric.PSNR(), dinv.metric.SSIM(), LPIPS(net_type='alex', device= args.device)],
-                verbose=True
-            )
-            time = timer() - start
-            total_time += time
-            
-            print(' Lambda ', lambda_reg, ' PSNR: ', result["PSNR"], ' Time: ', time)
-        
-            if result["PSNR"] > best_PSNR:
+                if result["PSNR"] > best_PSNR:
                     best_PSNR = result["PSNR"]
                     best_SSIM = result["SSIM"]
                     best_LPIPS = result["LPIPS"]
-
                     best_lambda = lambda_reg
                     best_stepsize = stepsize
-                    best_time = time
+                    best_time = elapsed
                     print(
-                f"NEW BEST: PSNR={best_PSNR:.4f}, "
-                f"SSIM={best_SSIM:.4f}| LPIPS={best_LPIPS:.4f} | "
-                f"lambda={best_lambda:.4f}, "
-                f"stepsize={best_stepsize:.4f}",
-                flush=True
-                )
+                        f"NEW BEST: PSNR={best_PSNR:.4f}, SSIM={best_SSIM:.4f} | "
+                        f"LPIPS={best_LPIPS:.4f} | lambda={best_lambda:.4f}, "
+                        f"stepsize={best_stepsize:.4f}",
+                        flush=True,
+                    )
 
-                
         print('Best Lambda ', best_lambda, 'and Best step size:', best_stepsize , 'PSNR: ', best_PSNR, ' and  Best SSIM: ', best_SSIM, ' and Best LPIPS: ', best_LPIPS, ' with Best Time: ', best_time, ' Total time: ', total_time)
 
         return {"Best_PSNR": best_PSNR, "Best_SSIM": best_SSIM, "Best_LPIPS": best_LPIPS,

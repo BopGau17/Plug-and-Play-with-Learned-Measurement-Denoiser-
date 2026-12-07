@@ -1,7 +1,7 @@
 import torch
 import deepinv as dinv
 
-from utils.LPIPS import LPIPS
+from src.utils.metrics import LPIPS
 
 # NOTE: This implementation is based on the theory derived in "Total Variation Based Rician Denoising and Deblurring Model" (Pascal Getreuer, Melissa Tong and Luminita Vese): https://ww3.math.ucla.edu/camreport/cam11-67.pdf
 

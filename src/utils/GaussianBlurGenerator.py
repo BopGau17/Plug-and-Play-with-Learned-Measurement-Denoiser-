@@ -1,5 +1,6 @@
 import deepinv as dinv
 from deepinv.physics.generator import PhysicsGenerator
+from deepinv.physics.functional import gaussian_blur
 import torch
 from math import sqrt, pi
 from.blur import gaussian_blur
@@ -99,8 +100,7 @@ class PSFGenerator(PhysicsGenerator):
 
 class GaussianBlurGenerator(PSFGenerator):
     r"""
-    This was directly taken from "https://deepinv.github.io/deepinv/_modules/deepinv/physics/generator/blur.html#GaussianBlurGenerator"
-    REASON: the current pulled version of deepinv does NOT have this function, forcing me to hard-code it instead
+    Adapted from DeepInverse to return a kernel for each image channel.
     
     Random Gaussian blur generator. Generates 1D, 2D, or 3D Gaussian kernels with random standard deviations and rotation angles.
 
@@ -119,8 +119,7 @@ class GaussianBlurGenerator(PSFGenerator):
 
     :Examples:
 
-    >>> import deepinv as dinv
-    >>> rng = torch.Generator(device="cpu").manual_seed(0)
+    >>>     >>> rng = torch.Generator(device="cpu").manual_seed(0)
     >>> generator = dinv.physics.generator.GaussianBlurGenerator((7, 7), device="cpu", rng=rng, isotropic=False)
     >>> params = generator.step(batch_size=4)  # dict_keys(['filter'])
     >>> dinv.utils.plot(params['filter'])  # doctest: +SKIP
@@ -128,8 +127,7 @@ class GaussianBlurGenerator(PSFGenerator):
     .. plot::
 
         import torch
-        import deepinv as dinv
-        rng = torch.Generator(device="cpu").manual_seed(0)
+                rng = torch.Generator(device="cpu").manual_seed(0)
         generator = dinv.physics.generator.GaussianBlurGenerator((7, 7), device="cpu", rng=rng, isotropic=False)
         params = generator.step(batch_size=4)
         dinv.utils.plot(params['filter'])
@@ -150,7 +148,6 @@ class GaussianBlurGenerator(PSFGenerator):
     dtype: type = torch.float32,
 ):
 
-    # normalize inputs only
         psf_size = tuple(int(s) for s in psf_size)
         device = torch.device(device)
 
@@ -159,38 +156,28 @@ class GaussianBlurGenerator(PSFGenerator):
             raise ValueError("Only 1D, 2D, and 3D kernels are supported.")
 
         sigma_min, sigma_max = self._resolve_sequences_dimensionality(
-            sigma_min,
-            sigma_max,
-            dim,
-            name_min="sigma_min",
-            name_max="sigma_max",
+            sigma_min, sigma_max, dim, name_min="sigma_min", name_max="sigma_max",
+        )
+        angle_min, angle_max = self._resolve_sequences_dimensionality(
+            angle_min, angle_max, dim=3 if dim == 3 else 1,
+            name_min="angle_min", name_max="angle_max",
         )
 
-        angle_min, angle_max = self._resolve_sequences_dimensionality(
-            angle_min,
-            angle_max,
-            dim=(3 if dim == 3 else 1),
-            name_min="angle_min",
-            name_max="angle_max",
-    )
-
-        kwargs = {
-        "dim": dim,
-        "psf_size": psf_size,
-        "num_channels": num_channels,
-        "isotropic": isotropic,
-        "sigma_min": sigma_min,
-        "sigma_max": sigma_max,
-        "angle_min": angle_min,
-        "angle_max": angle_max,
-    }
-
+        # Evaluation change — Table 2: Pass the configured kernel size and channels to the base class that stores them.
         super().__init__(
-        device=device,
-        dtype=dtype,
-        rng=rng,
-        **kwargs,
-    )
+            psf_size=psf_size,
+            num_channels=num_channels,
+            device=device,
+            dtype=dtype,
+            rng=rng,
+            dim=dim,
+            isotropic=isotropic,
+            sigma_min=sigma_min,
+            sigma_max=sigma_max,
+            angle_min=angle_min,
+            angle_max=angle_max,
+        )
+
     @staticmethod
     def _resolve_sequences_dimensionality(
         min_vals: tuple[float, ...],
@@ -260,7 +247,9 @@ class GaussianBlurGenerator(PSFGenerator):
         seed: int = None,
         **kwargs,
     ):
-        self.rng_manual_seed(seed)
+        # Evaluation change — Only reseed the generator when the caller provides a seed.
+        if seed is not None:
+            self.rng_manual_seed(seed)
         dim = len(self.psf_size)
 
         sigma = (

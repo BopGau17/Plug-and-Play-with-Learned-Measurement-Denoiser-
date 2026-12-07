@@ -6,7 +6,7 @@ import time
 
 from src.algorithms.MPnP import AGD, ADMM_CD, add_nested, sub_nested
 from src.algorithms.AmplitudeFlow import spectral_init
-from src.utils.metrics import PSNR_p
+from src.utils.metrics import PSNR_P
 
 
 def compute_lipschitz(y, bkg, spec_norm):
@@ -15,7 +15,7 @@ def compute_lipschitz(y, bkg, spec_norm):
   return spec_norm * factor
 
 p_loss = dinv.metric.PSNR()
-p_loss_phase = PSNR_p()
+p_loss_phase = PSNR_P()
 s_loss = dinv.metric.SNR()
 
 

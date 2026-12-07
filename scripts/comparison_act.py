@@ -2,6 +2,7 @@ import deepinv as dinv
 import torch 
 import numpy as np
 from torch.utils.data import DataLoader 
+
 from deepinv.models.utils import get_weights_url, load_state_dict_from_url
 from pathlib import Path
 import shutil
@@ -246,6 +247,17 @@ def _load_pure_denoiser_init(args):
         flush=True,
     )
 
+    per_mask = False
+    if operation == "CodedDiffraction":
+        n_channels = state["state_dict"]["m_head.weight"].shape[1] - 1
+        mask_count = int(_nested_config_value(args, "datasets", "J"))
+        if n_channels not in (1, mask_count):
+            raise ValueError(
+                f"CDP denoiser {checkpoint_file} expects {n_channels} channels. "
+                f"Use a checkpoint for one mask or all {mask_count} masks."
+            )
+        per_mask = n_channels == 1
+
     denoiser_init = dinv.models.DRUNet(
         in_channels=int(n_channels),
         out_channels=int(n_channels),
@@ -327,7 +339,7 @@ def _load_measurement_model(args, model):
             f"Unknown use_model {phase!r}. Expected 'p2' or 'p3'.")
 
     model.load_state_dict(model_state, strict=True)
-    return model
+    return model.eval()
 
 
 def comparison(args, alpha, sigma1, scale1, sigma2, scale2, test_dataloader, physics, model,
@@ -657,7 +669,7 @@ def run_comparison_ADMM(args):
         sigma1_range = np.arange(*args.sigma1_range)
         #best_scale1, best_sigma1 = find_best_param_1(args, data_dict['val_dataloader'], data_dict['physics_eval'], scale1_range, sigma1_range, our_model=our_model)
         alpha_range = np.arange(*args.alpha_range)
-        best_alpha, best_scale1, best_sigma1 = find_best_param_alpha(args=args, val_dataloader=data_dict['val_dataloader'], scale1_range=scale1_range,
+        best_alpha, best_scale1, best_sigma1 = find_best_param_alpha(cfg=args, val_dataloader=data_dict['val_dataloader'], scale1_range=scale1_range,
                                          sigma1_range=sigma1_range, physics=data_dict['physics_eval'], alpha_range=alpha_range, our_model=our_model)
         best_sigma2 = None
         best_scale2 = None
@@ -727,7 +739,10 @@ def run_comparison_conventional(args):
         else:
             save_dir_data_denoised = (args.base_dir / "measurements" / args.operation / f"{args.noise_mode}_noise" / f"{noise_param:.2f}" / args.method / "Denoised").resolve()
 
-        data_dict = data.build_data_measurement(args, phase = "phase2", apply_A=False, save_dir=save_dir_data_denoised, denoiser=denoiser_init, sigma = best_sigma)
+        data_dict = data.build_data_measurement(
+            args, phase="phase2", apply_A=False, save_dir=save_dir_data,
+            denoiser=denoiser_init, sigma=best_sigma,
+        )
     else:
         denoiser_init = None
 
@@ -738,9 +753,9 @@ def run_comparison_conventional(args):
         stepsize_range = np.arange(*args.stepsize_range)
 
         if args.fidelity_mode == "Poisson":
-            ft = find_best_parameter_noise_BPnP(args, denoiser = denoiser, physics=data_dict['physics_eval'], dataloader=data_dict['val_dataloader'], max_iter=args.conv_max_iter_ft,
+            ft = find_best_parameter_noise_BPnP(args, denoiser=prior.denoiser, physics=data_dict['physics_eval'], dataloader=data_dict['val_dataloader'], max_iter=args.conv_max_iter_ft,
                               noise_lvl_range=noise_lvl_range, stepsize_range=stepsize_range, save_dir=None)
-            result = best_model_eval_noise_BPnP(args, denoiser = denoiser, noise_lvl=ft['Best_noise'], physics=data_dict['physics_eval'], stepsize=ft['Best_stepsize'], max_iter=args.conv_max_iter,
+            result = best_model_eval_noise_BPnP(args, denoiser=prior.denoiser, noise_lvl=ft['Best_noise'], physics=data_dict['physics_eval'], stepsize=ft['Best_stepsize'], max_iter=args.conv_max_iter,
                           dataloader=data_dict['test_dataloader'], example_dataloader=None, save_dir=None)
         
         else:
@@ -758,7 +773,7 @@ def run_comparison_conventional(args):
                                        dataloader=data_dict['val_dataloader'], lamb_reg_range=lambda_range, stepsize_range=stepsize_range, bkg = 8e-3)
 
         if args.fidelity_mode == "Poisson" and args.conv_prior_mode == "TV":    
-            result = comparision_init_Poisson(args, alpha = ft['Best_lambda'], num_iter = args.conv_max_iter, num_subit=5, test_dataloader= data_dict['test_dataloader'],physics =data_dict['physics_eval'] ,
+            result = comparision_Poisson(args, alpha = ft['Best_lambda'], num_iter = args.conv_max_iter, num_subit=5, test_dataloader= data_dict['test_dataloader'],physics =data_dict['physics_eval'] ,
                             regularized=True,plot_results=False, example_dataloader=None, save_dir=save_dir_results, bkg = 8e-3) 
             
         else:
@@ -860,11 +875,9 @@ def build_data_CD(args, save_dir=None, denoiser_init=None, sigma=None, B =None):
 
     if B is None:
         B = CDC(
-            img_size=args.img_size_test,
-            J=args.J,
-            device=args.device,
-            mask_type=args.mask_type,
-        ).to(args.device)
+        img_size=args.img_size_test, J=args.J, device="cpu",
+        mask_type=args.mask_type, seed=args.seed,
+    )
 
     physics = dinv.physics.Physics(A=B, noise_model=noise_model)
 
@@ -890,46 +903,36 @@ def build_data_CD(args, save_dir=None, denoiser_init=None, sigma=None, B =None):
     done_file = measurement_dir / ".Eval_generation_done"
     lock_dir = measurement_dir / ".Eval.lock"
 
-    got_lock = False
-    
-    while not done_file.exists():
+    while not data.is_valid_h5(eval_dataset_path, "val", "test") or lock_dir.exists():
         try:
             lock_dir.mkdir()
-            got_lock = True
-            break 
         except FileExistsError:
             time.sleep(5)
-
-    if got_lock:
+            continue
         try:
-            if eval_save_dir.exists():
-                shutil.rmtree(eval_save_dir)
-
-            eval_dataset_path = dinv.datasets.generate_dataset(
-                train_dataset=None,
-                test_dataset=test_dataset,
-                val_dataset=val_dataset,
-                physics=physics,
-                device=torch.device("cpu"),
-                save_dir=eval_save_dir,
-                val_datapoints=args.n_val_images,
-                test_datapoints=args.n_test_images,
-                num_workers=args.num_workers,
-                overwrite_existing=True,
-            )
-            
-            done_file.touch()
+            if not data.is_valid_h5(eval_dataset_path, "val", "test"):
+                eval_dataset_path = Path(dinv.datasets.generate_dataset(
+                    train_dataset=None,
+                    test_dataset=test_dataset,
+                    val_dataset=val_dataset,
+                    physics=physics,
+                    device=torch.device("cpu"),
+                    save_dir=eval_save_dir,
+                    val_datapoints=args.n_val_images,
+                    test_datapoints=args.n_test_images,
+                    num_workers=args.num_workers,
+                    overwrite_existing=True,
+                ))
+        except Exception:
+            eval_dataset_path.unlink(missing_ok=True)
+            raise
         finally:
-            if lock_dir.exists():
-                lock_dir.rmdir()
+            lock_dir.rmdir()
+        break
 
-    if args.denoise_init and denoiser_init is not None and sigma is not None:
-        test_dataset = DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset(path=eval_dataset_path, split= "test", transform = None), denoiser_init, sigma, args.device)
-        val_dataset = DenoisedMeasurementDataset(dinv.datasets.HDF5Dataset(path=eval_dataset_path, split = 'val', transform = None), denoiser_init, sigma, args.device)
-    else:
-        test_dataset = dinv.datasets.HDF5Dataset(path=str(eval_dataset_path), split="test")
-        val_dataset = dinv.datasets.HDF5Dataset(path=str(eval_dataset_path), split="val")
-
+    physics.to(args.device)
+    test_dataset = dinv.datasets.HDF5Dataset(path=eval_dataset_path, split="test")
+    val_dataset = dinv.datasets.HDF5Dataset(path=eval_dataset_path, split="val")
         
     val_dataloader = DataLoader(val_dataset, batch_size=1, num_workers=args.num_workers, shuffle=False, pin_memory=True)
     test_dataloader = DataLoader(test_dataset, batch_size=1, num_workers=args.num_workers, shuffle=False, pin_memory=True)  
@@ -1011,10 +1014,12 @@ def compare_AF(args):
     
         denoised_data_path = (args.base_dir / "measurements" / args.dataset_name / args.operation / f"train{args.img_size}_test{args.img_size_test}_mask{args.mask_type}_gain{args.gain:.2f}_noise{args.noise_mode}" / "Eval" / f"denoised_sigma{best_sigma:.4f}.h5").resolve()
         # ---- Note: Reuse the SAME masks from the PRE-DENOISED process to remain consistent! ----
-        blocks = build_data_CD(args, save_dir=denoised_data_path, denoiser_init=denoiser_init, sigma=best_sigma, B=B)
-        
-        val_dataset=blocks["val_dataset"]
-        test_dataset=blocks["test_dataset"]
+        val_dataset = DenoisedMeasurementDataset(
+            val_dataset, denoiser_init, best_sigma, args.device,
+        )
+        test_dataset = DenoisedMeasurementDataset(
+            test_dataset, denoiser_init, best_sigma, args.device,
+        )
 
     if regularized:
         alpha_range = np.arange(*args.alpha_AF_range)
