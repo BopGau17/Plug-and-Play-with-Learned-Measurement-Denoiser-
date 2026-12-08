@@ -23,13 +23,6 @@ The evaluation configs select CUDA by default. On Linux or Windows with CUDA 12.
 python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu126
 ```
 
-For CPU on Linux or Windows, use `https://download.pytorch.org/whl/cpu` as the index URL. On macOS, install the same package versions from PyPI. For either CPU setup, set `execution.device: cpu` in the YAML you plan to run. See the [PyTorch installation instructions](https://pytorch.org/get-started/previous-versions/#v280) for other wheel options.
-
-```bash
-python -m pip install -e .
-python -m pip check
-```
-
 ## Directory structure
 
 | Path | Contents |
