@@ -25,7 +25,7 @@ def _comparison_methods():
         import comparison_act
     return comparison_act
 
-def _set_random_seed(seed):
+def _set_random_seed(seed, device):
     r"""
     Set the random seeds used by the comparison pipeline.
     """

@@ -759,7 +759,7 @@ def build_data_measurement(cfg, phase, apply_A=True, save_dir= None, example_dat
     else:
         if example_dataset:
             if len(test_dataset) <= 5:
-                rainse IndexError(f"Intended image from the paper corresponds to the 5-th image from test dataset with respected random seed.")
+                raise IndexError(f"Intended image from the paper corresponds to the 5-th image from test dataset with respected random seed.")
             example_dataloader = DataLoader(example_dataset, batch_size= 1, num_workers=cfg.training.num_workers, shuffle=False, pin_memory=True) 
             
         else:

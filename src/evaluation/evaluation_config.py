@@ -129,7 +129,7 @@ def _build_table2_args(config_dict, method, gain, run_label, overrides=None):
     idbp = args.IDBP
     for key in (
         "idbp_max_iter", "idbp_max_iter_ft", "idbp_delta_step",
-        "delta_range", "epsilon_range",
+        "epsilon_range",
     ):
         setattr(args, key, getattr(idbp, key))
 

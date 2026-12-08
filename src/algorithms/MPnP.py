@@ -7,7 +7,7 @@ import numpy as np
 import deepinv as dinv
 
 p_loss = dinv.metric.PSNR()
-p_loss_phase = PNSR_P()
+p_loss_phase = PSNR_P()
 m_loss = dinv.metric.SSIM()
 TV_prior = dinv.optim.TVPrior()
 W_prior = dinv.models.WaveletDenoiser(wv='haar')
@@ -64,7 +64,8 @@ def ADMM(args,x0, y_m, num_iter, num_subit, physics, model = None, scale = 1e-4,
     if model is None:
         raise ValueError("Measurement-Denoiser model needed for PnP-ADMM!")
 
-    x0 = x0.unsqueeze(0)
+    if x0.ndim == 3:
+        x0 = x0.unsqueeze(0)
 
     if regularized and prior_mode == "pretrained":
         denoiser.eval()

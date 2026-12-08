@@ -34,7 +34,6 @@ from src.utils.Finetune import (
 from src.algorithms.IDBP import IDBP, Autotuned_IDBP
 from src.utils.metrics import LPIPS
 from src.models import build_models as bms
-from src.models.checkpoints import load_phase2_model, load_phase3_model
 from src.data.data import build_base_data, build_noise_model, build_transforms, CDC
 
 from src.utils.Finetune import sub_find_best_sigma
@@ -258,6 +257,15 @@ def _load_pure_denoiser_init(args):
         flush=True,
     )
 
+    state = torch.load(
+        checkpoint_file, map_location=device, weights_only=True
+    )
+    if not isinstance(state, dict) or "state_dict" not in state:
+        raise KeyError(
+            f"Pure-denoising checkpoint {checkpoint_file} must contain "
+            "a 'state_dict' entry."
+        )
+
     per_mask = False
     if operation == "CodedDiffraction":
         n_channels = state["state_dict"]["m_head.weight"].shape[1] - 1
@@ -277,17 +285,12 @@ def _load_pure_denoiser_init(args):
         device=device,
         pretrained=None,
     )
-    state = torch.load(
-        checkpoint_file, map_location=device, weights_only=True
-    )
-    if not isinstance(state, dict) or "state_dict" not in state:
-        raise KeyError(
-            f"Pure-denoising checkpoint {checkpoint_file} must contain "
-            "a 'state_dict' entry."
-        )
-
     denoiser_init.load_state_dict(state["state_dict"], strict=True)
     denoiser_init.eval()
+    if per_mask:
+        def denoise_masks(y, sigma):
+            return denoiser_init(y.flatten(0, 1).unsqueeze(1), sigma).reshape_as(y)
+        return denoise_masks
     return denoiser_init
 
 
