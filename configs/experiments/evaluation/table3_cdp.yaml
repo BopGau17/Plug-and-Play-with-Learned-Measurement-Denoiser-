@@ -39,7 +39,7 @@ noise:
 models:
     nb: 4
     use_model: "p2"
-    checkpoint_source: "user"
+    checkpoint_source: pretrained
     pretrained_root: "./pretrained_models"
 
 MPnP:

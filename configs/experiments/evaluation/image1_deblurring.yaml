@@ -25,7 +25,7 @@ noise:
   gain: 40
 
 model:
-  checkpoint_source: user
+  checkpoint_source: pretrained
   pretrained_root: ./pretrained_models
   nb: 4
   use_model: p2

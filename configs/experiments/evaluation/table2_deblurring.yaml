@@ -45,7 +45,7 @@ noise:
     - 80
 
 model:
-  checkpoint_source: "user"
+  checkpoint_source: pretrained
   pretrained_root: "./pretrained_models"
 
   nb: 4
