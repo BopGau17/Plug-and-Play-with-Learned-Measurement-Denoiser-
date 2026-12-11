@@ -1,7 +1,7 @@
 experiments:
   name: image1_deblurring
   operation: Deblurring
-  seed: 17
+  seed: 0
 
 execution:
   device: cuda

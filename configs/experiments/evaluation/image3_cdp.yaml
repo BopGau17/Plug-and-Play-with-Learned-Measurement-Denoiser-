@@ -1,7 +1,7 @@
 experiments:
   name: image3_cdp
   operation: CodedDiffraction
-  seed: 17  
+  seed: 0  
 
 execution:
   device: cuda

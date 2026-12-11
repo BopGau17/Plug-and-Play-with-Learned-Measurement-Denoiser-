@@ -22,3 +22,9 @@ logs/
 .DS_Store
 # Published checkpoints
 !/pretrained_models/**/*.pth.tar
+
+# Local GPU environment and downloads
+/.venv-gpu/
+/.wheelhouse/
+/.torch-cache/
+*.egg-info/
